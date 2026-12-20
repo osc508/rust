@@ -291,7 +291,7 @@ mod tests {
     impl Listener {
         fn new(name: &str) -> Self {
             // Short, because socket paths can't be long.
-            let path = PathBuf::from(format!("/tmp/osc508-rs-{}-{name}", std::process::id()));
+            let path = PathBuf::from(format!("/tmp/osc508-rust-{}-{name}", std::process::id()));
             let _ = std::fs::remove_file(&path);
             let listener = UnixListener::bind(&path).unwrap();
             Self { path, listener }

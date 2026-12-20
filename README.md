@@ -1,4 +1,4 @@
-# osc508-rs
+# osc508 for Rust
 
 The program side of [OSC 508](https://osc508.github.io), the Semantic Tree
 Protocol, for Rust TUIs on Unix. It follows draft 0.3.2, with 0.3.3's chunk
