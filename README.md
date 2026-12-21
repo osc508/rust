@@ -1,8 +1,7 @@
 # osc508 for Rust
 
 The program side of [OSC 508](https://osc508.github.io), the Semantic Tree
-Protocol, for Rust TUIs on Unix. It follows draft 0.3.2, with 0.3.3's chunk
-index.
+Protocol, for Rust TUIs on Unix. It follows draft 0.3.8.
 
 A program describes its interface as a tree of controls after each frame. The
 library gives them stable ids, sends only what changed, answers the terminal's
@@ -12,7 +11,8 @@ agents ask for. It doesn't know about any TUI framework.
 ```rust,no_run
 use osc508::{ActionName, Client, Element, Role, Tree};
 
-let client = Client::start("myapp", None);
+// Before anything else reads the terminal's input:
+let client = Client::start("myapp", osc508::probe().terminal);
 // Wake the event loop here, and take the actions there.
 client.set_waker(|| {});
 
@@ -36,20 +36,19 @@ for action in client.drain_actions() {
 # Ok::<(), osc508::Error>(())
 ```
 
-## Transports
+## Hearing the terminal
 
-- The socket is always used. It's the one named by `OSC508_SOCKET`, or at the
-  platform's well-known path. Multiplexers drop the escape sequences, so it's
-  the only way under zellij and tmux. It reconnects when the terminal restarts.
-- To also use escape sequences on the terminal itself, call `probe` before
-  anything else reads the terminal's input, and pass what it finds to
-  `Client::start`.
+Everything travels in-band, as escape sequences on the terminal itself. Call
+`probe` before anything else reads the terminal's input, and pass what it finds
+to `Client::start`. Without a terminal that supports the protocol, the client
+sends nothing.
 
 By default this only writes to the terminal after the probe. It can't hear the
 terminal ask for a tree, so it sends a whole one whenever something changes, and
-actions only arrive over the socket. The terminal sends `CSI ?` sequences of its
-own at any time, so the program's input parser has to skip those that it doesn't
-know. crossterm 0.29 doesn't: it swallows every key until the next `c` or `u`.
+offers no actions. The terminal sends `CSI ?` sequences of its own at any time,
+so the program's input parser has to skip those that it doesn't know. crossterm
+0.29 doesn't: it swallows every key until the next `c` or `u`, so programs on it
+can't use the protocol.
 
 If the program's input parser passes on the sequences it doesn't know, as the
 OSC 508 crossterm patch does with its `unknown-sequences` feature, the program
@@ -66,4 +65,4 @@ if let Event::Sequence(sequence) = event {
 ```
 
 The session then asks for numeric and text actions, answers `demand`, stops on
-`idle` and sends only what changed, with no socket.
+`idle` and sends only what changed.

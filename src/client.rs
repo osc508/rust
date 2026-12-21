@@ -1,16 +1,16 @@
-//! One program's session (§6, §8, §9), whichever way its messages travel.
+//! One program's session (§6, §8, §9).
 
 use crate::{
     Action, Capabilities, Event,
     inband::Terminal,
-    socket::{self, Outbox},
     tree::{Compiled, Error, Ids, Tree},
 };
+#[cfg(test)]
+use std::time::Duration;
 use std::{
     collections::VecDeque,
     fmt, mem,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 /// How many times the terminal can lose its place among incremental updates
@@ -20,39 +20,24 @@ const RESYNCS_BEFORE_FULL: usize = 3;
 /// Called when an action arrives.
 type Waker = Arc<dyn Fn() + Send + Sync>;
 
-/// A program's side of a session. Publishing never waits for a terminal on the
-/// socket, and the session ends when this is dropped.
+/// A program's side of a session. The session ends when this is dropped.
 pub struct Client {
-    /// Shared with the thread that reads the socket.
-    shared: Arc<Shared>,
-}
-
-/// What the program's thread and the socket's share.
-pub(crate) struct Shared {
     /// The session.
     state: Mutex<State>,
-    /// Told when the client is dropped.
-    closed: Condvar,
 }
 
 /// The session.
 #[derive(Default)]
-#[allow(clippy::struct_excessive_bools)]
 struct State {
     /// The program's display name.
     name: String,
-    /// Whether the client has been dropped.
-    closed: bool,
     /// Whether the program has handed the terminal to another (§6.4).
     suspended: bool,
-    /// The terminal itself, if it takes trees in-band. If it does, the socket
-    /// is only for actions.
+    /// The terminal, if it supports the protocol.
     terminal: Option<Terminal>,
-    /// The socket, while there's a connection.
-    socket: Option<Outbox>,
-    /// What the terminal on the socket can take.
+    /// What the terminal can take, once it has said.
     limits: Option<Capabilities>,
-    /// Whether the terminal on the socket wants trees.
+    /// Whether a consumer wants trees.
     wanted: bool,
     /// The last tree published, to answer a later `demand` with.
     latest: Option<Tree>,
@@ -73,13 +58,13 @@ struct State {
 }
 
 impl Client {
-    /// Starts a session with `terminal` if it takes trees in-band, and looks
-    /// for a terminal on the socket.
+    /// Starts a session with `terminal`, the one [`probe`] found. Without one,
+    /// the client sends nothing, so a program can publish trees either way.
+    ///
+    /// [`probe`]: crate::probe
     #[must_use]
     pub fn start(name: &str, terminal: Option<Terminal>) -> Self {
-        let client = Self::new(name, terminal);
-        socket::start(name, socket::paths(), Arc::clone(&client.shared));
-        client
+        Self::new(name, terminal)
     }
 
     fn new(name: &str, terminal: Option<Terminal>) -> Self {
@@ -89,16 +74,18 @@ impl Client {
             ..State::default()
         };
         Self {
-            shared: Arc::new(Shared {
-                state: Mutex::new(state),
-                closed: Condvar::new(),
-            }),
+            state: Mutex::new(state),
         }
     }
 
-    /// Sets a callback for when an action arrives, run on another thread.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets a callback for when an action arrives. It runs on the thread that
+    /// calls [`Client::hear`].
     pub fn set_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
-        self.shared.state().waker = Some(Arc::new(wake));
+        self.state().waker = Some(Arc::new(wake));
     }
 
     /// Sends what has changed since the last tree, now if the terminal wants
@@ -109,7 +96,7 @@ impl Client {
     ///
     /// When the tree breaks one of the protocol's limits.
     pub fn publish(&self, tree: Tree) -> Result<(), Error> {
-        let mut state = self.shared.state();
+        let mut state = self.state();
         state.latest = Some(tree);
         state.send()
     }
@@ -118,7 +105,7 @@ impl Client {
     /// element, such as "Copied to clipboard" (§4). Where it is on screen, use
     /// an element with `live` instead. `assertive` interrupts.
     pub fn announce(&self, text: &str, assertive: bool) {
-        let mut state = self.shared.state();
+        let mut state = self.state();
         if state.suspended {
             return;
         }
@@ -127,11 +114,8 @@ impl Client {
             "priority": if assertive { "assertive" } else { "polite" },
         })
         .to_string();
-        let wanted = state.wanted;
         if let Some(terminal) = &mut state.terminal {
             terminal.announce(&payload);
-        } else if let Some(socket) = state.socket.as_ref().filter(|_| wanted) {
-            socket.announce(&payload);
         }
     }
 
@@ -140,14 +124,12 @@ impl Client {
     /// the terminal: it reads and drops what the terminal sent for the
     /// session, for up to a second (§6.6).
     pub fn suspend(&self) {
-        let mut state = self.shared.state();
+        let mut state = self.state();
         if mem::replace(&mut state.suspended, true) {
             return;
         }
         if let Some(terminal) = &mut state.terminal {
             terminal.drain();
-        } else if let Some(socket) = &state.socket {
-            socket.disable();
         }
         state.forget_session();
     }
@@ -155,12 +137,9 @@ impl Client {
     /// Starts the session again after [`Client::suspend`], with the latest
     /// tree published.
     pub fn resume(&self) {
-        let mut state = self.shared.state();
+        let mut state = self.state();
         if !mem::take(&mut state.suspended) {
             return;
-        }
-        if let Some(socket) = &state.socket {
-            socket.enable(state.terminal.is_none());
         }
         // An error has already been reported to the program.
         let _ = state.send();
@@ -176,96 +155,51 @@ impl Client {
     #[allow(clippy::must_use_candidate)] // a program may pass on everything
     pub fn hear(&self, sequence: &[u8]) -> bool {
         let Some(event) = crate::inband::parse(sequence) else {
-            return false;
+            // Kinds from later revisions are the protocol's too, and ignored.
+            return (sequence.starts_with(b"\x1b[?508;") && sequence.ends_with(b"y"))
+                || sequence.starts_with(b"\x1b]508;");
         };
-        self.shared.event(event);
-        true
-    }
-
-    /// Takes the actions that have arrived.
-    #[must_use]
-    pub fn drain_actions(&self) -> Vec<Action> {
-        self.shared.state().actions.drain(..).collect()
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        let mut state = self.shared.state();
-        state.closed = true;
-        if let Some(terminal) = &mut state.terminal {
-            terminal.drain();
-        }
-        if let Some(socket) = state.socket.take() {
-            socket.hang_up(); // which ends the session (§10)
-        }
-        self.shared.closed.notify_all();
-    }
-}
-
-impl fmt::Debug for Client {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.shared.state();
-        formatter
-            .debug_struct("Client")
-            .field("terminal", &state.terminal.is_some())
-            .field("socket", &state.socket.is_some())
-            .field("wanted", &state.wanted)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Shared {
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Waits before connecting again. Returns whether to go on.
-    pub(crate) fn wait(&self, delay: Duration) -> bool {
-        let state = self
-            .closed
-            .wait_timeout_while(self.state(), delay, |state| !state.closed)
-            .unwrap_or_else(PoisonError::into_inner);
-        !state.0.closed
-    }
-
-    /// Handles something from the socket. Returns whether to go on.
-    pub(crate) fn event(&self, event: Event) -> bool {
         let mut state = self.state();
-        if state.closed {
-            if let Event::Connected(socket) = event {
-                socket.hang_up();
-            }
-            return false;
-        }
         if let Some(wake) = state.event(event) {
             drop(state);
             wake();
         }
         true
     }
+
+    /// Takes the actions that have arrived.
+    #[must_use]
+    pub fn drain_actions(&self) -> Vec<Action> {
+        self.state().actions.drain(..).collect()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(terminal) = &mut self.state().terminal {
+            terminal.drain();
+        }
+    }
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.state();
+        formatter
+            .debug_struct("Client")
+            .field("terminal", &state.terminal.is_some())
+            .field("wanted", &state.wanted)
+            .finish_non_exhaustive()
+    }
 }
 
 impl State {
-    /// Handles something from the socket, and returns the waker if the program
-    /// has something to do.
+    /// Handles one of the terminal's messages, and returns the waker if the
+    /// program has something to do.
     fn event(&mut self, event: Event) -> Option<Waker> {
         match event {
-            Event::Connected(socket) => {
-                if !self.suspended {
-                    socket.enable(self.terminal.is_none());
-                }
-                self.socket = Some(socket);
-                self.forget();
-                self.offer_actions();
-            }
-            Event::Disconnected => {
-                self.socket = None;
-                self.forget();
-                self.offer_actions();
-            }
             Event::Capabilities(limits) => self.limits = Some(limits),
-            Event::Demand(resync) if self.answers_demand() && !self.suspended => {
+            Event::Demand(resync) if self.listening() && !self.suspended => {
                 // Only a terminal that turned an incremental update down counts
                 // against them, not a consumer attaching (§8.4).
                 if mem::take(&mut self.incremental) && resync {
@@ -277,7 +211,7 @@ impl State {
                 // published the tree.
                 let _ = self.send();
             }
-            Event::Idle if self.answers_demand() => {
+            Event::Idle if self.listening() => {
                 self.wanted = false;
                 self.sent = None;
             }
@@ -291,22 +225,14 @@ impl State {
         None
     }
 
-    /// Whether the terminal that has the trees can be heard asking for them.
-    fn answers_demand(&self) -> bool {
-        self.terminal.as_ref().is_none_or(Terminal::listening)
+    /// Whether the program passes on what the terminal sends, so that the
+    /// terminal can be heard asking for trees and sending actions.
+    fn listening(&self) -> bool {
+        self.terminal.as_ref().is_some_and(Terminal::listening)
     }
 
-    /// Tells an in-band terminal which actions can now be delivered, now that
-    /// the socket has come or gone.
-    fn offer_actions(&mut self) {
-        if self.terminal.is_some() {
-            // An error has already been reported to the program.
-            let _ = self.send();
-        }
-    }
-
-    /// Forgets the session in-band and on the socket, because the program has
-    /// ended it. The next tree is a full one.
+    /// Forgets the session, because the program has ended it. The next tree
+    /// is a full one.
     fn forget_session(&mut self) {
         self.wanted = false;
         self.sent = None;
@@ -314,20 +240,12 @@ impl State {
         self.resyncs = 0;
     }
 
-    /// Forgets a session on the socket, because the terminal has too.
-    fn forget(&mut self) {
-        if self.terminal.is_none() {
-            self.wanted = false;
-            self.sent = None;
-            self.incremental = false;
-            self.resyncs = 0;
-            self.limits = None;
-        }
-    }
-
     /// Sends the latest tree, or what changed in it.
     fn send(&mut self) -> Result<(), Error> {
         let Some(tree) = &self.latest else {
+            return Ok(());
+        };
+        let Some(terminal) = &self.terminal else {
             return Ok(());
         };
         if self.suspended {
@@ -335,17 +253,13 @@ impl State {
         }
         // One that can't be heard gets every tree. One that can gets the first,
         // which starts the session, and then waits to be asked.
-        let waits = match &self.terminal {
-            None => true,
-            Some(terminal) => terminal.listening() && terminal.enabled(),
-        };
-        if !self.wanted && waits {
+        let listening = terminal.listening();
+        if !self.wanted && listening && terminal.enabled() {
             return Ok(());
         }
         let limits = self.limits.unwrap_or(Capabilities::MINIMUM);
-        // In-band, actions arrive over the socket, or from the program.
-        let actions = self.answers_demand() || self.socket.is_some();
-        let next = Compiled::new(tree, &mut self.ids, limits.nodes, actions)?;
+        // Actions can only be delivered to a program that hears the terminal.
+        let next = Compiled::new(tree, &mut self.ids, limits.nodes, listening)?;
         let seq = self.seq + 1;
         let changes = match &self.sent {
             Some(sent) => match next.since(sent, seq) {
@@ -356,21 +270,16 @@ impl State {
         };
         let (json, full) = match changes {
             // A terminal that can't be heard may have asked for a full one.
-            Some((json, false)) if self.answers_demand() && self.resyncs < RESYNCS_BEFORE_FULL => {
-                (json, false)
-            }
+            Some((json, false)) if listening && self.resyncs < RESYNCS_BEFORE_FULL => (json, false),
             _ => (next.full(&self.name, seq)?, true),
         };
         if json.len() > limits.message {
             return Err(Error::TooLarge);
         }
-        let sent = match (&mut self.terminal, &self.socket) {
-            (Some(terminal), _) => terminal.update(&json, full),
-            (None, Some(socket)) => socket.update(&json),
-            (None, None) => false,
+        let Some(terminal) = &mut self.terminal else {
+            return Ok(());
         };
-        // If not, it's hanging up.
-        if sent {
+        if terminal.update(&json, full) {
             self.seq = seq;
             self.sent = Some(next);
             self.incremental = !full;
@@ -382,206 +291,101 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActionData, ActionName, tree::tests::list};
-    use serde_json::{Value, json};
-    use std::{
-        io::{BufRead, BufReader, Write},
-        os::unix::net::{UnixListener, UnixStream},
-        path::PathBuf,
-        sync::mpsc,
-    };
+    use crate::{ActionName, tree::tests::list};
+    use std::{path::PathBuf, sync::mpsc};
 
-    /// A terminal listening on a socket of its own.
-    struct Listener {
-        path: PathBuf,
-        listener: UnixListener,
-    }
+    /// A file standing in for the tty, and a client writing trees to it.
+    struct Tty(PathBuf);
 
-    impl Listener {
-        fn new(name: &str) -> Self {
-            // Short, because socket paths can't be long.
-            let path = PathBuf::from(format!("/tmp/osc508-rust-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_file(&path);
-            let listener = UnixListener::bind(&path).unwrap();
-            Self { path, listener }
+    impl Tty {
+        fn new(name: &str, listening: bool) -> (Self, Client) {
+            let path =
+                std::env::temp_dir().join(format!("osc508-{name}-{}.tty", std::process::id()));
+            let terminal = Terminal::new(std::fs::File::create(&path).unwrap());
+            let terminal = if listening {
+                terminal.listen()
+            } else {
+                terminal
+            };
+            (Self(path), Client::new("test", Some(terminal)))
         }
 
-        fn accept(&self) -> Peer {
-            let (stream, _) = self.listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            Peer(BufReader::new(stream))
+        fn read(&self) -> String {
+            std::fs::read_to_string(&self.0).unwrap()
         }
     }
 
-    impl Drop for Listener {
+    impl Drop for Tty {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(&self.0);
         }
-    }
-
-    /// The terminal's end of a connection.
-    struct Peer(BufReader<UnixStream>);
-
-    impl Peer {
-        fn read(&mut self) -> Value {
-            let mut line = String::new();
-            self.0.read_line(&mut line).unwrap();
-            serde_json::from_str(&line).unwrap_or(Value::Null)
-        }
-
-        fn write(&mut self, message: &Value) {
-            writeln!(self.0.get_mut(), "{message}").unwrap();
-        }
-    }
-
-    fn connect(listener: &Listener) -> (Client, Peer) {
-        let client = Client::new("test", None);
-        let missing = PathBuf::from("/nonexistent/osc508");
-        socket::start(
-            "test",
-            vec![missing, listener.path.clone()],
-            Arc::clone(&client.shared),
-        );
-        let mut peer = listener.accept();
-        let hello = peer.read();
-        assert_eq!(hello["t"], "hello");
-        assert_eq!(hello["v"], 1);
-        assert_eq!(hello["name"], "test");
-        assert_eq!(hello["pid"], std::process::id());
-        assert_eq!(
-            peer.read(),
-            json!({"t": "enable", "trees": true, "actions": true, "text_actions": true})
-        );
-        (client, peer)
     }
 
     #[test]
-    fn answers_demand_then_sends_changes() {
-        let listener = Listener::new("changes");
-        let (client, mut peer) = connect(&listener);
-        client.publish(list(&["a", "b"])).unwrap();
-        peer.write(&json!({"t": "caps", "v": 1, "chunk": 4, "msg": 1024, "nodes": 10000}));
-        peer.write(&json!({"t": "demand"}));
-        let update = peer.read();
-        assert_eq!(update["t"], "update");
-        assert_eq!(update["full"], true);
-        assert_eq!(update["nodes"].as_array().map(Vec::len), Some(3));
-
-        client.publish(list(&["a", "b"])).unwrap(); // nothing to send
-        client.publish(list(&["a", "c"])).unwrap();
-        let update = peer.read();
-        assert_eq!(update["full"], Value::Null);
-        assert_eq!(update["seq"], 2);
-        assert_eq!(update["nodes"].as_array().map(Vec::len), Some(1));
-
-        peer.write(&json!({"t": "demand"}));
-        assert_eq!(peer.read()["full"], true);
-    }
-
-    #[test]
-    fn stops_sending_changes_to_a_terminal_that_keeps_losing_its_place() {
-        let listener = Listener::new("resyncs");
-        let (client, mut peer) = connect(&listener);
-        client.publish(list(&["a", "0"])).unwrap();
-        peer.write(&json!({"t": "demand"}));
-        assert_eq!(peer.read()["full"], true);
-        for label in ["1", "2", "3"] {
-            client.publish(list(&["a", label])).unwrap();
-            assert_eq!(peer.read()["full"], Value::Null);
-            // A consumer attaching doesn't count.
-            peer.write(&json!({"t": "demand"}));
-            assert_eq!(peer.read()["full"], true);
-            client.publish(list(&["a", label, "x"])).unwrap();
-            assert_eq!(peer.read()["full"], Value::Null);
-            peer.write(&json!({"t": "demand", "reason": 1}));
-            assert_eq!(peer.read()["full"], true);
-        }
-        client.publish(list(&["a", "4"])).unwrap();
-        assert_eq!(peer.read()["full"], true);
-    }
-
-    #[test]
-    fn announces_and_suspends() {
-        let listener = Listener::new("suspend");
-        let (client, mut peer) = connect(&listener);
+    fn sends_whole_trees_to_a_terminal_it_cant_hear() {
+        let (tty, client) = Tty::new("deaf", false);
         client.publish(list(&["a"])).unwrap();
-        peer.write(&json!({"t": "demand"}));
-        assert_eq!(peer.read()["full"], true);
-        client.announce("Copied", false);
-        assert_eq!(
-            peer.read(),
-            json!({"t": "announce", "text": "Copied", "priority": "polite"})
-        );
-        client.suspend();
-        assert_eq!(peer.read(), json!({"t": "disable"}));
-        client.publish(list(&["b"])).unwrap(); // not sent
-        client.resume();
-        assert_eq!(peer.read()["t"], "enable");
-        peer.write(&json!({"t": "demand"}));
-        let update = peer.read();
-        assert_eq!(update["full"], true);
-        assert_eq!(update["nodes"][1]["label"], "b");
-    }
-
-    #[test]
-    fn passes_on_only_the_actions_that_were_offered() {
-        let listener = Listener::new("actions");
-        let (client, mut peer) = connect(&listener);
-        let (woken, wakes) = mpsc::channel();
-        client.set_waker(move || woken.send(()).unwrap());
-        client.publish(list(&["a", "b"])).unwrap();
-        peer.write(&json!({"t": "demand"}));
-        let update = peer.read();
-        let node = update["nodes"][2]["id"].clone();
-        peer.write(&json!({"t": "action", "node": node, "do": "expand"}));
-        peer.write(&json!({"t": "action", "node": 99, "do": "click"}));
-        peer.write(&json!({"t": "something later"}));
-        peer.write(&json!({"t": "action", "node": node, "do": "click"}));
-        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
-        let click = Action {
-            key: "option 1".into(),
-            name: ActionName::Click,
-            data: ActionData::default(),
-        };
-        assert_eq!(client.drain_actions(), [click]);
-        assert_eq!(client.drain_actions(), []);
-    }
-
-    #[test]
-    fn takes_actions_over_the_socket_for_trees_sent_in_band() {
-        let listener = Listener::new("inband");
-        let path = listener.path.with_extension("tty");
-        let terminal = Terminal::new(std::fs::File::create(&path).unwrap());
-        let client = Client::new("test", Some(terminal));
-        client.publish(list(&["a"])).unwrap();
+        client.publish(list(&["a"])).unwrap(); // nothing to send
         client.publish(list(&["b"])).unwrap();
-        let written = std::fs::read_to_string(&path).unwrap();
+        let written = tty.read();
         assert!(written.starts_with("\x1b[?2508h\x1b]508;t=update:f=1;"));
         assert_eq!(written.matches(":f=1;").count(), 2);
+        // Nothing could deliver actions, so none are offered.
         assert!(
             !decoded(&written)
                 .iter()
                 .any(|tree| tree.contains("actions"))
         );
+    }
 
-        let shared = Arc::clone(&client.shared);
-        socket::start("test", vec![listener.path.clone()], shared);
-        let mut peer = listener.accept();
-        assert_eq!(peer.read()["t"], "hello");
-        assert_eq!(peer.read()["trees"], false);
+    #[test]
+    fn stops_sending_changes_to_a_terminal_that_keeps_losing_its_place() {
+        let (tty, client) = Tty::new("resyncs", true);
+        client.publish(list(&["a", "0"])).unwrap();
+        client.hear(b"\x1b[?508;2y");
+        for label in ["1", "2", "3"] {
+            client.publish(list(&["a", label])).unwrap();
+            // A consumer attaching doesn't count.
+            client.hear(b"\x1b[?508;2y");
+            client.publish(list(&["a", label, "x"])).unwrap();
+            client.publish(list(&["a", label, "y"])).unwrap();
+            client.hear(b"\x1b[?508;2;1y");
+        }
+        let before = tty.read().matches(":f=1;").count();
+        client.publish(list(&["a", "4"])).unwrap();
+        client.publish(list(&["a", "5"])).unwrap();
+        assert_eq!(tty.read().matches(":f=1;").count(), before + 2);
+    }
+
+    #[test]
+    fn announces_and_suspends() {
+        let (tty, client) = Tty::new("suspend", true);
+        client.publish(list(&["a"])).unwrap();
+        client.announce("Copied", false);
+        assert!(tty.read().contains("\x1b]508;t=announce;"));
+        client.suspend(); // not a tty, so it can only disable
+        assert!(tty.read().ends_with("\x1b[?2508l"));
+        client.publish(list(&["b"])).unwrap(); // not sent
+        let before = tty.read().len();
+        client.resume();
+        assert!(tty.read()[before..].starts_with("\x1b[?2508h\x1b[?2509h\x1b[?2510h"));
+    }
+
+    #[test]
+    fn passes_on_only_the_actions_that_were_offered() {
+        let (_tty, client) = Tty::new("actions", true);
         let (woken, wakes) = mpsc::channel();
         client.set_waker(move || woken.send(()).unwrap());
-        peer.write(&json!({"t": "demand"})); // not for this connection
-        peer.write(&json!({"t": "action", "node": 2, "do": "click"}));
+        client.publish(list(&["a", "b"])).unwrap();
+        assert!(client.hear(b"\x1b[?508;4;0;3;3y")); // expand, not offered
+        assert!(client.hear(b"\x1b[?508;4;0;99;1y")); // no such node
+        assert!(client.hear(b"\x1b[?508;9y")); // from a later revision
+        assert!(client.hear(b"\x1b[?508;4;0;3;1y"));
         wakes.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(client.drain_actions()[0].key, "option 0");
-        let written = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        let trees = decoded(&written);
-        assert_eq!(trees.len(), 3);
-        assert!(trees[2].contains(r#""actions":["click"]"#));
+        let actions = client.drain_actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].key, "option 1");
+        assert_eq!(actions[0].name, ActionName::Click);
     }
 
     #[test]
@@ -636,25 +440,5 @@ mod tests {
                 String::from_utf8(STANDARD_NO_PAD.decode(payload).unwrap()).unwrap()
             })
             .collect()
-    }
-
-    #[test]
-    fn connects_again_and_hangs_up_when_dropped() {
-        let listener = Listener::new("again");
-        let (client, mut peer) = connect(&listener);
-        client.publish(list(&["a"])).unwrap();
-        // Answering means it's worth coming straight back to.
-        peer.write(&json!({"t": "caps", "v": 1, "chunk": 4, "msg": 1024, "nodes": 10000}));
-        peer.write(&json!({"t": "demand"}));
-        peer.read();
-        drop(peer);
-
-        let mut peer = listener.accept();
-        assert_eq!(peer.read()["t"], "hello");
-        assert_eq!(peer.read()["t"], "enable");
-        peer.write(&json!({"t": "demand"}));
-        assert_eq!(peer.read()["full"], true);
-        drop(client);
-        assert_eq!(peer.read(), Value::Null);
     }
 }

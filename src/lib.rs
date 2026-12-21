@@ -7,16 +7,12 @@ compile_error!("osc508 needs Unix");
 mod client;
 mod element;
 mod inband;
-mod socket;
 mod tree;
 
 pub use client::Client;
 pub use element::{ActionName, Checked, CustomAction, Element, Live, Role, Selection};
 pub use inband::{Probe, Terminal, probe};
 pub use tree::{Error, Presentation, Region, Tree};
-
-/// The protocol version spoken.
-const VERSION: u32 = 1;
 
 /// What the terminal can take (§5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,13 +58,9 @@ pub struct ActionData {
     pub focus: Option<usize>,
 }
 
-/// Something from the terminal, or about the connection to it (§5).
+/// Something from the terminal (§5).
 #[derive(Debug)]
 enum Event {
-    /// The terminal can be reached through this.
-    Connected(socket::Outbox),
-    /// It's gone, and its session with it.
-    Disconnected,
     /// What it can take.
     Capabilities(Capabilities),
     /// It wants a full tree, and then updates. `true` if it's because it
