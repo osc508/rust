@@ -11,9 +11,9 @@ mod socket;
 mod tree;
 
 pub use client::Client;
-pub use element::{ActionName, Checked, CustomAction, Element, Live, Role};
+pub use element::{ActionName, Checked, CustomAction, Element, Live, Role, Selection};
 pub use inband::{Probe, Terminal, probe};
-pub use tree::{Error, Region, Tree};
+pub use tree::{Error, Presentation, Region, Tree};
 
 /// The protocol version spoken.
 const VERSION: u32 = 1;
@@ -56,6 +56,10 @@ pub struct ActionData {
     pub value: Option<String>,
     /// A slider's new value.
     pub num: Option<f64>,
+    /// Where a caret or selection starts.
+    pub anchor: Option<usize>,
+    /// Where it ends.
+    pub focus: Option<usize>,
 }
 
 /// Something from the terminal, or about the connection to it (§5).
@@ -67,8 +71,9 @@ enum Event {
     Disconnected,
     /// What it can take.
     Capabilities(Capabilities),
-    /// It wants a full tree, and then updates.
-    Demand,
+    /// It wants a full tree, and then updates. `true` if it's because it
+    /// turned an update down, not because a consumer started wanting trees.
+    Demand(bool),
     /// It wants no trees for now.
     Idle,
     /// A consumer wants something done to a node.

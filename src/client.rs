@@ -37,11 +37,14 @@ pub(crate) struct Shared {
 
 /// The session.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
 struct State {
     /// The program's display name.
     name: String,
     /// Whether the client has been dropped.
     closed: bool,
+    /// Whether the program has handed the terminal to another (§6.4).
+    suspended: bool,
     /// The terminal itself, if it takes trees in-band. If it does, the socket
     /// is only for actions.
     terminal: Option<Terminal>,
@@ -109,6 +112,58 @@ impl Client {
         let mut state = self.shared.state();
         state.latest = Some(tree);
         state.send()
+    }
+
+    /// Asks consumers to present something that isn't on screen as an
+    /// element, such as "Copied to clipboard" (§4). Where it is on screen, use
+    /// an element with `live` instead. `assertive` interrupts.
+    pub fn announce(&self, text: &str, assertive: bool) {
+        let mut state = self.shared.state();
+        if state.suspended {
+            return;
+        }
+        let payload = serde_json::json!({
+            "text": crate::tree::clean(text, 1024, false),
+            "priority": if assertive { "assertive" } else { "polite" },
+        })
+        .to_string();
+        let wanted = state.wanted;
+        if let Some(terminal) = &mut state.terminal {
+            terminal.announce(&payload);
+        } else if let Some(socket) = state.socket.as_ref().filter(|_| wanted) {
+            socket.announce(&payload);
+        }
+    }
+
+    /// Ends the session before the program stops itself or hands the terminal
+    /// to another, such as an editor (§6.4). Call it while nothing else reads
+    /// the terminal: it reads and drops what the terminal sent for the
+    /// session, for up to a second (§6.6).
+    pub fn suspend(&self) {
+        let mut state = self.shared.state();
+        if mem::replace(&mut state.suspended, true) {
+            return;
+        }
+        if let Some(terminal) = &mut state.terminal {
+            terminal.drain();
+        } else if let Some(socket) = &state.socket {
+            socket.disable();
+        }
+        state.forget_session();
+    }
+
+    /// Starts the session again after [`Client::suspend`], with the latest
+    /// tree published.
+    pub fn resume(&self) {
+        let mut state = self.shared.state();
+        if !mem::take(&mut state.suspended) {
+            return;
+        }
+        if let Some(socket) = &state.socket {
+            socket.enable(state.terminal.is_none());
+        }
+        // An error has already been reported to the program.
+        let _ = state.send();
     }
 
     /// Takes the actions that have arrived.
@@ -181,7 +236,9 @@ impl State {
     fn event(&mut self, event: Event) -> Option<Waker> {
         match event {
             Event::Connected(socket) => {
-                socket.enable(self.terminal.is_none());
+                if !self.suspended {
+                    socket.enable(self.terminal.is_none());
+                }
                 self.socket = Some(socket);
                 self.forget();
                 self.offer_actions();
@@ -192,8 +249,10 @@ impl State {
                 self.offer_actions();
             }
             Event::Capabilities(limits) => self.limits = Some(limits),
-            Event::Demand if self.terminal.is_none() => {
-                if mem::take(&mut self.incremental) {
+            Event::Demand(resync) if self.terminal.is_none() && !self.suspended => {
+                // Only a terminal that turned an incremental update down counts
+                // against them, not a consumer attaching (§8.4).
+                if mem::take(&mut self.incremental) && resync {
                     self.resyncs += 1;
                 }
                 self.wanted = true;
@@ -206,7 +265,7 @@ impl State {
                 self.wanted = false;
                 self.sent = None;
             }
-            Event::Demand | Event::Idle => {}
+            Event::Demand(_) | Event::Idle => {}
             Event::Action { node, name, data } => {
                 let key = self.sent.as_ref()?.accepts(node, name, data.id)?.to_owned();
                 self.actions.push_back(Action { key, name, data });
@@ -225,6 +284,15 @@ impl State {
         }
     }
 
+    /// Forgets the session in-band and on the socket, because the program has
+    /// ended it. The next tree is a full one.
+    fn forget_session(&mut self) {
+        self.wanted = false;
+        self.sent = None;
+        self.incremental = false;
+        self.resyncs = 0;
+    }
+
     /// Forgets a session on the socket, because the terminal has too.
     fn forget(&mut self) {
         if self.terminal.is_none() {
@@ -241,6 +309,9 @@ impl State {
         let Some(tree) = &self.latest else {
             return Ok(());
         };
+        if self.suspended {
+            return Ok(());
+        }
         if !self.wanted && self.terminal.is_none() {
             return Ok(());
         }
@@ -394,11 +465,39 @@ mod tests {
         for label in ["1", "2", "3"] {
             client.publish(list(&["a", label])).unwrap();
             assert_eq!(peer.read()["full"], Value::Null);
+            // A consumer attaching doesn't count.
             peer.write(&json!({"t": "demand"}));
+            assert_eq!(peer.read()["full"], true);
+            client.publish(list(&["a", label, "x"])).unwrap();
+            assert_eq!(peer.read()["full"], Value::Null);
+            peer.write(&json!({"t": "demand", "reason": 1}));
             assert_eq!(peer.read()["full"], true);
         }
         client.publish(list(&["a", "4"])).unwrap();
         assert_eq!(peer.read()["full"], true);
+    }
+
+    #[test]
+    fn announces_and_suspends() {
+        let listener = Listener::new("suspend");
+        let (client, mut peer) = connect(&listener);
+        client.publish(list(&["a"])).unwrap();
+        peer.write(&json!({"t": "demand"}));
+        assert_eq!(peer.read()["full"], true);
+        client.announce("Copied", false);
+        assert_eq!(
+            peer.read(),
+            json!({"t": "announce", "text": "Copied", "priority": "polite"})
+        );
+        client.suspend();
+        assert_eq!(peer.read(), json!({"t": "disable"}));
+        client.publish(list(&["b"])).unwrap(); // not sent
+        client.resume();
+        assert_eq!(peer.read()["t"], "enable");
+        peer.write(&json!({"t": "demand"}));
+        let update = peer.read();
+        assert_eq!(update["full"], true);
+        assert_eq!(update["nodes"][1]["label"], "b");
     }
 
     #[test]

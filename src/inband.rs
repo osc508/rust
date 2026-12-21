@@ -163,6 +163,14 @@ impl<W: Write> Terminal<W> {
         self.write(&output)
     }
 
+    /// Sends an announcement, if the session has started (§4).
+    pub(crate) fn announce(&mut self, payload: &str) {
+        if self.enabled {
+            let payload = STANDARD_NO_PAD.encode(payload);
+            self.write(format!("\x1b]508;t=announce;{payload}\x1b\\").as_bytes());
+        }
+    }
+
     /// Ends the session without waiting for the terminal to stop sending.
     #[cfg(test)]
     pub(crate) fn disable(&mut self) {

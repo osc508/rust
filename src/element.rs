@@ -82,8 +82,11 @@ pub enum ActionName {
     ScrollUp,
     ScrollDown,
     ShowContextMenu,
+    Dismiss,
     /// Comes with a value or a number.
     SetValue,
+    /// Comes with the caret or selection to move to.
+    SetSelection,
     /// Comes with the id of one of the element's [`custom_actions`]. An
     /// element doesn't list this among its other actions.
     ///
@@ -124,10 +127,20 @@ pub enum Live {
     Assertive,
 }
 
+/// A caret, when both ends are the same, or a selection, counted in code
+/// points into an element's value (§7.8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    /// Where the selection starts.
+    pub anchor: usize,
+    /// Where it ends, which is where the caret is.
+    pub focus: usize,
+}
+
 /// An action of the program's own (§9.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CustomAction {
-    /// From 1 to 65535.
+    /// From 1 to 65535. One that's 0 isn't sent.
     pub id: u16,
     /// What users are told it does.
     pub label: String,
@@ -160,6 +173,9 @@ pub struct Element {
     /// What a text field shows while it's empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// Its language, as a BCP 47 tag, when it's not its parent's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
     /// What can be done to it. The terminal offers nothing else.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionName>,
@@ -187,6 +203,9 @@ pub struct Element {
     /// Whether it has to be filled in.
     #[serde(skip_serializing_if = "is_false")]
     pub required: bool,
+    /// Whether what's in it isn't valid.
+    #[serde(skip_serializing_if = "is_false")]
+    pub invalid: bool,
     /// Whether it holds a secret. Its value is never sent.
     #[serde(skip_serializing_if = "is_false")]
     pub protected: bool,
@@ -241,6 +260,21 @@ pub struct Element {
     /// that take actions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bounds: Option<[u16; 4]>,
+    /// The caret or selection in its value.
+    #[serde(rename = "sel", skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
+    /// The keys of the elements that name it.
+    #[serde(skip)]
+    pub labelled_by: Vec<String>,
+    /// The keys of the elements that describe it.
+    #[serde(skip)]
+    pub described_by: Vec<String>,
+    /// The keys of the elements it controls.
+    #[serde(skip)]
+    pub controls: Vec<String>,
+    /// The key of its active descendant, when that isn't the tree's focus.
+    #[serde(skip)]
+    pub active_descendant: Option<String>,
 }
 
 /// Whether to leave a flag out.

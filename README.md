@@ -29,7 +29,7 @@ let files = Element {
     }],
     ..Element::new("files")
 };
-client.publish(Tree { root: files, focus: "file:main.rs".into(), region: None })?;
+client.publish(Tree { root: files, focus: "file:main.rs".into(), ..Tree::default() })?;
 for action in client.drain_actions() {
     println!("{:?} {}", action.name, action.key);
 }

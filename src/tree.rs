@@ -1,6 +1,6 @@
 //! The limits on a tree, and what changed between two of them (§7, §8).
 
-use crate::element::{ActionName, Element, Role};
+use crate::element::{ActionName, Element, Role, Selection};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -19,7 +19,7 @@ const MAX_VALUE: usize = 16 * 1024;
 const MAX_CUSTOM_ACTIONS: usize = 16;
 
 /// A program's whole interface, as it is on screen now.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Tree {
     /// The outermost element.
     pub root: Element,
@@ -29,6 +29,19 @@ pub struct Tree {
     /// The part of the screen an inline program draws in, which bounds are
     /// relative to. `None` for a fullscreen program.
     pub region: Option<Region>,
+    /// Whether the tree stands in for the terminal's text or adds to it.
+    pub presentation: Presentation,
+}
+
+/// What a tree does to the terminal's own text (§12.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Presentation {
+    /// The tree stands in for the text, for fullscreen programs.
+    #[default]
+    Replace,
+    /// The tree adds to the text, for programs that are mostly output.
+    Supplement,
 }
 
 /// The rows of the screen that an inline program draws in (§7.5).
@@ -49,30 +62,47 @@ fn cleaned(element: &Element) -> Element {
     let lines =
         element.multiline || matches!(element.role, Role::Document | Role::Code | Role::Log);
     let mut custom_actions = element.custom_actions.clone();
+    custom_actions.retain(|action| action.id != 0); // from 1 (§9.2)
     custom_actions.truncate(MAX_CUSTOM_ACTIONS);
     for action in &mut custom_actions {
         action.label = clean(&action.label, MAX_TEXT, false);
     }
+    let value = element
+        .value
+        .as_ref()
+        .filter(|_| !element.protected) // never sent (§13.3)
+        .map(|value| clean(value, MAX_VALUE, lines));
+    // Offsets are in code points, and can't go past the end (§7.8).
+    let length = value.as_deref().map_or(0, |value| value.chars().count());
+    let selection = element
+        .selection
+        .filter(|_| !element.protected)
+        .map(|selection| Selection {
+            anchor: selection.anchor.min(length),
+            focus: selection.focus.min(length),
+        });
     Element {
         key: element.key.clone(),
         children: Vec::new(),
         label: text(&element.label),
         description: text(&element.description),
         placeholder: text(&element.placeholder),
-        value: element
-            .value
-            .as_ref()
-            .filter(|_| !element.protected) // never sent (§13.3)
-            .map(|value| clean(value, MAX_VALUE, lines)),
+        lang: text(&element.lang),
+        value,
+        selection,
         actions: element.actions.clone(),
         custom_actions,
+        labelled_by: Vec::new(),
+        described_by: Vec::new(),
+        controls: Vec::new(),
+        active_descendant: None,
         ..*element
     }
 }
 
 /// Replaces each control character with a space, and cuts the text to size
 /// without splitting a character.
-fn clean(text: &str, limit: usize, lines: bool) -> String {
+pub(crate) fn clean(text: &str, limit: usize, lines: bool) -> String {
     const ELLIPSIS: char = '…';
     let mut text: String = text
         .chars()
@@ -135,6 +165,14 @@ struct Wire<'a> {
     children: Vec<u32>,
     #[serde(flatten)]
     element: &'a Element,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    labelled_by: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    described_by: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    controls: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active: Option<u32>,
 }
 
 /// Gives elements node ids, which stay the same for as long as their keys do.
@@ -191,6 +229,8 @@ pub(crate) struct Compiled {
     order: Vec<u32>,
     /// The region as JSON, `null` for none.
     region: String,
+    /// The presentation as JSON.
+    presentation: String,
 }
 
 impl Compiled {
@@ -209,9 +249,12 @@ impl Compiled {
             nodes: HashMap::new(),
             order: Vec::new(),
             region: serde_json::to_string(&tree.region).map_err(|_| Error::Json)?,
+            presentation: serde_json::to_string(&tree.presentation).map_err(|_| Error::Json)?,
         };
+        // Every element first, because relationships can point forwards.
         let mut placed = HashSet::from([tree.root.key.as_str()]);
         let mut waiting = vec![(&tree.root, 1)];
+        let mut all = Vec::new();
         while let Some((element, depth)) = waiting.pop() {
             let children = &element.children;
             if depth > MAX_DEPTH {
@@ -227,20 +270,42 @@ impl Compiled {
                 return Err(Error::TooManyNodes);
             }
             waiting.extend(children.iter().rev().map(|child| (child, depth + 1)));
-
             let id = ids.get(&element.key);
-            if element.key == tree.focus {
+            let children: Vec<u32> = children.iter().map(|child| ids.get(&child.key)).collect();
+            all.push((element, id, children));
+        }
+
+        // Keys of elements that aren't in the tree are left out.
+        let mut related = |keys: &[String]| -> Vec<u32> {
+            keys.iter()
+                .filter(|key| placed.contains(key.as_str()))
+                .map(|key| ids.get(key))
+                .collect()
+        };
+        for (original, id, children) in all {
+            if original.key == tree.focus {
                 compiled.focus = id;
             }
-            let mut element = cleaned(element);
+            let labelled_by = related(&original.labelled_by);
+            let described_by = related(&original.described_by);
+            let controls = related(&original.controls);
+            let active = original
+                .active_descendant
+                .as_ref()
+                .and_then(|key| related(std::slice::from_ref(key)).first().copied());
+            let mut element = cleaned(original);
             if !actions {
                 element.actions.clear();
                 element.custom_actions.clear();
             }
             let wire = Wire {
                 id,
-                children: children.iter().map(|child| ids.get(&child.key)).collect(),
+                children,
                 element: &element,
+                labelled_by,
+                described_by,
+                controls,
+                active,
             };
             let node = Node {
                 json: serde_json::to_string(&wire).map_err(|_| Error::Json)?,
@@ -260,9 +325,10 @@ impl Compiled {
         let name = serde_json::to_string(&clean(name, MAX_TEXT, false)).map_err(|_| Error::Json)?;
         let nodes: Vec<&str> = self.order.iter().map(|id| &*self.nodes[id].json).collect();
         Ok(format!(
-            r#"{{"seq":{seq},"full":true,"root":{},"focus":{},"name":{name},"region":{},"nodes":[{}]}}"#,
+            r#"{{"seq":{seq},"full":true,"root":{},"focus":{},"name":{name},"presentation":{},"region":{},"nodes":[{}]}}"#,
             self.root,
             self.focus,
+            self.presentation,
             self.region,
             nodes.join(",")
         ))
@@ -279,16 +345,27 @@ impl Compiled {
             .map(|id| &*self.nodes[id].json)
             .collect();
         let region = self.region != old.region;
-        if nodes.is_empty() && self.root == old.root && self.focus == old.focus && !region {
+        let presentation = self.presentation != old.presentation;
+        if nodes.is_empty()
+            && self.root == old.root
+            && self.focus == old.focus
+            && !region
+            && !presentation
+        {
             return None;
         }
+        let presentation = if presentation {
+            format!(r#""presentation":{},"#, self.presentation)
+        } else {
+            String::new()
+        };
         let region = if region {
             format!(r#""region":{},"#, self.region)
         } else {
             String::new()
         };
         let json = format!(
-            r#"{{"seq":{seq},"root":{},"focus":{},{region}"nodes":[{}]}}"#,
+            r#"{{"seq":{seq},"root":{},"focus":{},{presentation}{region}"nodes":[{}]}}"#,
             self.root,
             self.focus,
             nodes.join(",")
@@ -330,6 +407,7 @@ pub(crate) mod tests {
             },
             focus: "option 0".into(),
             region: None,
+            presentation: Presentation::Replace,
         }
     }
 
@@ -340,7 +418,7 @@ pub(crate) mod tests {
         assert_eq!(
             one.full("t", 1).unwrap(),
             concat!(
-                r#"{"seq":1,"full":true,"root":1,"focus":2,"name":"t","region":null,"nodes":["#,
+                r#"{"seq":1,"full":true,"root":1,"focus":2,"name":"t","presentation":"replace","region":null,"nodes":["#,
                 r#"{"id":1,"children":[2,3,4],"role":"listbox"},"#,
                 r#"{"id":2,"role":"option","label":"a","actions":["click"]},"#,
                 r#"{"id":3,"role":"option","label":"b","actions":["click"]},"#,
@@ -454,9 +532,50 @@ pub(crate) mod tests {
             root: deep,
             focus: String::new(),
             region: None,
+            presentation: Presentation::Replace,
         };
         let compiled = Compiled::new(&deep, &mut Ids::default(), 2000, true);
         assert_eq!(compiled.map(|_| ()), Err(Error::TooDeep));
+    }
+
+    #[test]
+    fn sends_relationships_selections_and_presentation() {
+        let mut tree = list(&["a", "b"]);
+        tree.presentation = Presentation::Supplement;
+        tree.root.labelled_by = vec!["option 1".into(), "gone".into()];
+        tree.root.active_descendant = Some("option 0".into());
+        tree.root.children[0].value = Some("héj".into());
+        tree.root.children[0].selection = Some(Selection {
+            anchor: 1,
+            focus: 9,
+        });
+        tree.root.children[0].lang = Some("sv".into());
+        tree.root.children[0].invalid = true;
+        tree.root.children[1].custom_actions = vec![
+            CustomAction {
+                id: 0,
+                label: "Zero".into(),
+            },
+            CustomAction {
+                id: 1,
+                label: "One".into(),
+            },
+        ];
+        let compiled = Compiled::new(&tree, &mut Ids::default(), 2000, true).unwrap();
+        let json = compiled.full("t", 1).unwrap();
+        assert!(json.contains(r#""presentation":"supplement""#));
+        assert!(json.contains(r#""labelled_by":[3],"active":2"#));
+        assert!(json.contains(r#""lang":"sv","#));
+        assert!(json.contains(r#""invalid":true"#));
+        assert!(json.contains(r#""sel":{"anchor":1,"focus":3}"#));
+        assert!(json.contains(r#""custom_actions":[{"id":1,"label":"One"}]"#));
+        let plain = Tree {
+            presentation: Presentation::Replace,
+            ..tree
+        };
+        let replaced = Compiled::new(&plain, &mut Ids::default(), 2000, true).unwrap();
+        let (update, _) = replaced.since(&compiled, 2).unwrap();
+        assert!(update.contains(r#""presentation":"replace","#));
     }
 
     #[test]

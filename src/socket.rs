@@ -160,10 +160,20 @@ impl Outbox {
         self.send(enable.to_string());
     }
 
+    /// Ends the session, keeping the connection (§10).
+    pub(crate) fn disable(&self) {
+        self.send(r#"{"t":"disable"}"#.to_owned());
+    }
+
     /// Sends an update's payload, which is a JSON object. Returns whether the
     /// connection is still there.
     pub(crate) fn update(&self, payload: &str) -> bool {
         self.send(payload.replacen('{', r#"{"t":"update","#, 1))
+    }
+
+    /// Sends an announcement's payload, which is a JSON object.
+    pub(crate) fn announce(&self, payload: &str) {
+        self.send(payload.replacen('{', r#"{"t":"announce","#, 1));
     }
 
     /// Ends the connection, and the session with it.
@@ -183,7 +193,10 @@ fn parse(line: &str) -> Option<Event> {
             #[serde(default)]
             nodes: usize,
         },
-        Demand,
+        Demand {
+            #[serde(default)]
+            reason: u32,
+        },
         Idle,
         Action {
             node: u32,
@@ -199,7 +212,7 @@ fn parse(line: &str) -> Option<Event> {
             message: Capabilities::MINIMUM.message.max(msg.saturating_mul(1024)),
             nodes: Capabilities::MINIMUM.nodes.max(nodes),
         }),
-        Line::Demand => Event::Demand,
+        Line::Demand { reason } => Event::Demand(reason == 1),
         Line::Idle => Event::Idle,
         Line::Action { node, name, data } => Event::Action { node, name, data },
     })
