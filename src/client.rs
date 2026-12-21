@@ -123,7 +123,7 @@ impl Drop for Client {
         let mut state = self.shared.state();
         state.closed = true;
         if let Some(terminal) = &mut state.terminal {
-            terminal.disable();
+            terminal.drain();
         }
         if let Some(socket) = state.socket.take() {
             socket.hang_up(); // which ends the session (§10)

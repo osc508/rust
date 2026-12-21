@@ -2,7 +2,8 @@
 //!
 //! The terminal's answer to the support query is read from the tty before the
 //! program's framework starts reading. After that this only writes, because
-//! crossterm has no way to pass on what the terminal sends.
+//! crossterm has no way to pass on what the terminal sends, until the session
+//! ends and the terminal's last messages are read and dropped (§6.6).
 
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use rustix::termios::{OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
@@ -19,6 +20,11 @@ const QUERY: &[u8] = b"\x1b[?2508$p\x1b[c";
 const ENABLE: &[u8] = b"\x1b[?2508h";
 /// Ends a session.
 const DISABLE: &[u8] = b"\x1b[?2508l";
+/// Asked after ending a session, so that the program knows when the terminal
+/// has stopped sending (§6.6).
+const FENCE: &[u8] = b"\x1b[c";
+/// How long to wait for the terminal to answer the fence (§6.6).
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// The largest escape sequence every terminal accepts (§14).
 const CHUNK: usize = 4096;
 /// How long to wait for a terminal that answers neither question.
@@ -53,24 +59,30 @@ pub fn probe() -> Probe {
 }
 
 fn ask() -> io::Result<Probe> {
-    let mut tty = File::options().read(true).write(true).open("/dev/tty")?;
-    let original = tcgetattr(&tty)?;
-    let mut raw = original.clone();
-    raw.make_raw();
-    // Reads return within a tenth of a second, whether or not there's input.
-    raw.special_codes[SpecialCodeIndex::VMIN] = 0;
-    raw.special_codes[SpecialCodeIndex::VTIME] = 1;
-    tcsetattr(&tty, OptionalActions::Now, &raw)?;
+    let tty = File::options().read(true).write(true).open("/dev/tty")?;
+    let mut reader = tty.try_clone()?;
     let mut input = Vec::new();
-    let read = read_answer(&mut tty, &mut input);
-    let restored = tcsetattr(&tty, OptionalActions::Now, &original);
+    let read = raw(&tty, || read_answer(&mut reader, &mut input))?;
     let answer = Answer::find(&input);
     read?;
-    restored?;
     Ok(Probe {
         terminal: answer.supported.then(|| Terminal::new(tty)),
         unread: answer.rest,
     })
+}
+
+/// Runs `read` with the tty raw, so that the terminal's answers aren't echoed
+/// and reads return within a tenth of a second whether or not there's input.
+fn raw<T>(tty: &File, read: impl FnOnce() -> T) -> io::Result<T> {
+    let original = tcgetattr(tty)?;
+    let mut raw = original.clone();
+    raw.make_raw();
+    raw.special_codes[SpecialCodeIndex::VMIN] = 0;
+    raw.special_codes[SpecialCodeIndex::VTIME] = 1;
+    tcsetattr(tty, OptionalActions::Now, &raw)?;
+    let result = read();
+    tcsetattr(tty, OptionalActions::Now, &original)?;
+    Ok(result)
 }
 
 /// Asks the questions, and reads until the second has been answered.
@@ -151,7 +163,8 @@ impl<W: Write> Terminal<W> {
         self.write(&output)
     }
 
-    /// Ends the session.
+    /// Ends the session without waiting for the terminal to stop sending.
+    #[cfg(test)]
     pub(crate) fn disable(&mut self) {
         if self.enabled {
             self.enabled = false;
@@ -165,6 +178,52 @@ impl<W: Write> Terminal<W> {
             .and_then(|()| self.out.flush())
             .is_ok()
     }
+}
+
+impl Terminal<File> {
+    /// Ends the session, then reads what the terminal sent until it answers a
+    /// fence, so that nothing it sent for the session reaches whatever reads
+    /// the tty next (§6.6). Gives up after [`DRAIN_TIMEOUT`].
+    pub(crate) fn drain(&mut self) {
+        if !self.enabled {
+            return;
+        }
+        self.enabled = false;
+        let Ok(tty) = self.out.try_clone() else {
+            self.write(DISABLE);
+            return;
+        };
+        let drained = raw(&tty, || {
+            let mut output = DISABLE.to_vec();
+            output.extend_from_slice(FENCE);
+            if self.write(&output) {
+                read_until_fenced(&mut self.out, DRAIN_TIMEOUT);
+            }
+        });
+        // Not a tty, so there's nothing to read.
+        if drained.is_err() {
+            self.write(DISABLE);
+        }
+    }
+}
+
+/// Reads until the terminal has answered the fence, or until `timeout`.
+/// Everything read is dropped: it was sent for the session that has ended.
+fn read_until_fenced(tty: &mut impl Read, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let mut input = Vec::new();
+    let mut buffer = [0; 1024];
+    while Instant::now() < deadline {
+        match tty.read(&mut buffer) {
+            Ok(length) => input.extend_from_slice(&buffer[..length]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+        if Answer::find(&input).finished {
+            return true;
+        }
+    }
+    false
 }
 
 /// A full update as escape sequences no longer than [`CHUNK`].
@@ -211,6 +270,14 @@ mod tests {
         assert_eq!(find(b"\x1b[A\x1b[?6c"), (false, true, b"\x1b[A".to_vec()));
         assert_eq!(find(b"\x1b[?6c\x1b[?2508;2$y"), (false, true, vec![]));
         assert!(!find(b"\x1b[?2508;2$y\x1b[?6").1);
+    }
+
+    #[test]
+    fn drains_until_the_fence_is_answered() {
+        let mut input: &[u8] = b"\x1b[?508;4;0;2;1y\x1b[?62;22c";
+        assert!(read_until_fenced(&mut input, Duration::from_millis(50)));
+        let mut input: &[u8] = b"\x1b[?508;4;0;2;1y";
+        assert!(!read_until_fenced(&mut input, Duration::from_millis(50)));
     }
 
     #[test]
