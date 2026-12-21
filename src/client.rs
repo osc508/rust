@@ -184,10 +184,12 @@ impl State {
                 socket.enable(self.terminal.is_none());
                 self.socket = Some(socket);
                 self.forget();
+                self.offer_actions();
             }
             Event::Disconnected => {
                 self.socket = None;
                 self.forget();
+                self.offer_actions();
             }
             Event::Capabilities(limits) => self.limits = Some(limits),
             Event::Demand if self.terminal.is_none() => {
@@ -214,6 +216,15 @@ impl State {
         None
     }
 
+    /// Tells an in-band terminal which actions can now be delivered, now that
+    /// the socket has come or gone.
+    fn offer_actions(&mut self) {
+        if self.terminal.is_some() {
+            // An error has already been reported to the program.
+            let _ = self.send();
+        }
+    }
+
     /// Forgets a session on the socket, because the terminal has too.
     fn forget(&mut self) {
         if self.terminal.is_none() {
@@ -234,7 +245,9 @@ impl State {
             return Ok(());
         }
         let limits = self.limits.unwrap_or(Capabilities::MINIMUM);
-        let next = Compiled::new(tree, &mut self.ids, limits.nodes)?;
+        // In-band, actions arrive only over the socket.
+        let actions = self.terminal.is_none() || self.socket.is_some();
+        let next = Compiled::new(tree, &mut self.ids, limits.nodes, actions)?;
         let seq = self.seq + 1;
         let changes = match &self.sent {
             Some(sent) => match next.since(sent, seq) {
@@ -421,9 +434,13 @@ mod tests {
         client.publish(list(&["a"])).unwrap();
         client.publish(list(&["b"])).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
         assert!(written.starts_with("\x1b[?2508h\x1b]508;t=update:f=1;"));
         assert_eq!(written.matches(":f=1;").count(), 2);
+        assert!(
+            !decoded(&written)
+                .iter()
+                .any(|tree| tree.contains("actions"))
+        );
 
         let shared = Arc::clone(&client.shared);
         socket::start("test", vec![listener.path.clone()], shared);
@@ -436,6 +453,24 @@ mod tests {
         peer.write(&json!({"t": "action", "node": 2, "do": "click"}));
         wakes.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(client.drain_actions()[0].key, "option 0");
+        let written = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let trees = decoded(&written);
+        assert_eq!(trees.len(), 3);
+        assert!(trees[2].contains(r#""actions":["click"]"#));
+    }
+
+    /// The trees in what was written to an in-band terminal.
+    fn decoded(written: &str) -> Vec<String> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+        written
+            .split("\x1b]508;t=update:f=1;")
+            .skip(1)
+            .map(|update| {
+                let payload = update.split("\x1b\\").next().unwrap();
+                String::from_utf8(STANDARD_NO_PAD.decode(payload).unwrap()).unwrap()
+            })
+            .collect()
     }
 
     #[test]

@@ -194,8 +194,14 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    /// Gives `tree` ids and checks it against the limits.
-    pub(crate) fn new(tree: &Tree, ids: &mut Ids, max_nodes: usize) -> Result<Self, Error> {
+    /// Gives `tree` ids and checks it against the limits. Without `actions`,
+    /// elements offer none, because nothing could deliver them.
+    pub(crate) fn new(
+        tree: &Tree,
+        ids: &mut Ids,
+        max_nodes: usize,
+        actions: bool,
+    ) -> Result<Self, Error> {
         let root = ids.get(&tree.root.key);
         let mut compiled = Self {
             root,
@@ -226,7 +232,11 @@ impl Compiled {
             if element.key == tree.focus {
                 compiled.focus = id;
             }
-            let element = cleaned(element);
+            let mut element = cleaned(element);
+            if !actions {
+                element.actions.clear();
+                element.custom_actions.clear();
+            }
             let wire = Wire {
                 id,
                 children: children.iter().map(|child| ids.get(&child.key)).collect(),
@@ -326,7 +336,7 @@ pub(crate) mod tests {
     #[test]
     fn sends_only_what_changed() {
         let mut ids = Ids::default();
-        let one = Compiled::new(&list(&["a", "b", "c"]), &mut ids, 2000).unwrap();
+        let one = Compiled::new(&list(&["a", "b", "c"]), &mut ids, 2000, true).unwrap();
         assert_eq!(
             one.full("t", 1).unwrap(),
             concat!(
@@ -337,7 +347,7 @@ pub(crate) mod tests {
                 r#"{"id":4,"role":"option","label":"c","actions":["click"]}]}"#
             )
         );
-        let two = Compiled::new(&list(&["a", "B", "c"]), &mut ids, 2000).unwrap();
+        let two = Compiled::new(&list(&["a", "B", "c"]), &mut ids, 2000, true).unwrap();
         assert_eq!(
             two.since(&one, 2).unwrap(),
             (
@@ -360,14 +370,14 @@ pub(crate) mod tests {
         let mut ids = Ids::default();
         let mut tree = list(&["a"]);
         tree.root.children[0].bounds = Some([2, 0, 10, 1]);
-        let one = Compiled::new(&tree, &mut ids, 2000).unwrap();
+        let one = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         assert!(
             one.full("t", 1)
                 .unwrap()
                 .contains(r#""label":"a","actions":["click"],"bounds":[2,0,10,1]}"#)
         );
         tree.root.children[0].bounds = Some([2, 1, 10, 1]);
-        let two = Compiled::new(&tree, &mut ids, 2000).unwrap();
+        let two = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         let (update, _) = two.since(&one, 2).unwrap();
         assert!(update.contains(r#""bounds":[2,1,10,1]"#) && !update.contains("region"));
 
@@ -375,7 +385,7 @@ pub(crate) mod tests {
             rows: 5,
             cursor: Some(0),
         });
-        let inline = Compiled::new(&tree, &mut ids, 2000).unwrap();
+        let inline = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         assert_eq!(
             inline.since(&two, 3).unwrap().0,
             r#"{"seq":3,"root":1,"focus":2,"region":{"rows":5,"cursor":0},"nodes":[]}"#
@@ -384,7 +394,7 @@ pub(crate) mod tests {
             rows: 5,
             cursor: None,
         });
-        let cursor_at_end = Compiled::new(&tree, &mut ids, 2000).unwrap();
+        let cursor_at_end = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         assert!(
             cursor_at_end
                 .full("t", 4)
@@ -394,13 +404,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn offers_no_actions_when_none_can_be_delivered() {
+        let compiled = Compiled::new(&list(&["a"]), &mut Ids::default(), 2000, false).unwrap();
+        assert!(!compiled.full("test", 1).unwrap().contains("actions"));
+        assert!(compiled.accepts(2, ActionName::Click, None).is_none());
+    }
+
+    #[test]
     fn accepts_only_its_own_custom_actions() {
         let mut tree = list(&["a"]);
         tree.root.custom_actions = vec![CustomAction {
             id: 4,
             label: "Clear".into(),
         }];
-        let compiled = Compiled::new(&tree, &mut Ids::default(), 2000).unwrap();
+        let compiled = Compiled::new(&tree, &mut Ids::default(), 2000, true).unwrap();
         let accepts = |custom| compiled.accepts(1, ActionName::Custom, custom);
         assert_eq!(accepts(Some(4)), Some("list"));
         assert_eq!(accepts(Some(5)), None);
@@ -418,7 +435,7 @@ pub(crate) mod tests {
 
     #[test]
     fn refuses_trees_the_terminal_would() {
-        let compile = |tree: &Tree| Compiled::new(tree, &mut Ids::default(), 3).map(|_| ());
+        let compile = |tree: &Tree| Compiled::new(tree, &mut Ids::default(), 3, true).map(|_| ());
         assert_eq!(compile(&list(&["a", "b"])), Ok(()));
         assert_eq!(compile(&list(&["a", "b", "c"])), Err(Error::TooManyNodes));
 
@@ -438,7 +455,7 @@ pub(crate) mod tests {
             focus: String::new(),
             region: None,
         };
-        let compiled = Compiled::new(&deep, &mut Ids::default(), 2000);
+        let compiled = Compiled::new(&deep, &mut Ids::default(), 2000, true);
         assert_eq!(compiled.map(|_| ()), Err(Error::TooDeep));
     }
 
