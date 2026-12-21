@@ -1,10 +1,12 @@
 //! The in-band transport (§3): escape sequences on the terminal itself.
 //!
 //! The terminal's answer to the support query is read from the tty before the
-//! program's framework starts reading. After that this only writes, because
-//! crossterm has no way to pass on what the terminal sends, until the session
-//! ends and the terminal's last messages are read and dropped (§6.6).
+//! program's framework starts reading. After that this only writes, unless the
+//! program passes on what its framework reads (see [`Terminal::listen`] and
+//! `Client::hear`), until the session ends and the terminal's last messages are
+//! read and dropped (§6.6).
 
+use crate::{ActionData, ActionName, Capabilities, Event};
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use rustix::termios::{OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
 use std::{
@@ -18,6 +20,8 @@ use std::{
 const QUERY: &[u8] = b"\x1b[?2508$p\x1b[c";
 /// Starts a session. Actions can't be heard, so they aren't asked for.
 const ENABLE: &[u8] = b"\x1b[?2508h";
+/// Asks for numeric and text actions, after [`ENABLE`] (§6.2).
+const ACTIONS: &[u8] = b"\x1b[?2509h\x1b[?2510h";
 /// Ends a session.
 const DISABLE: &[u8] = b"\x1b[?2508l";
 /// Asked after ending a session, so that the program knows when the terminal
@@ -39,6 +43,8 @@ pub struct Terminal<W = File> {
     enabled: bool,
     /// The last chunked message's group (§3.3).
     group: u32,
+    /// Whether the program passes what the terminal sends to `Client::hear`.
+    listening: bool,
 }
 
 /// What asking the terminal found out.
@@ -145,21 +151,46 @@ impl<W: Write> Terminal<W> {
             out,
             enabled: false,
             group: 0,
+            listening: false,
         }
     }
 
-    /// Sends a full update, starting the session if it's the first. It doesn't
+    /// Says that the program passes every sequence its framework reads from
+    /// the terminal to `Client::hear`, as crossterm's `Event::Sequence` allows.
+    /// The session then asks for actions (modes 2509 and 2510), answers
+    /// `demand` and sends changes instead of whole trees (§6.3), rather than
+    /// working like a program that can't hear the terminal (§6.3a).
+    #[must_use]
+    pub fn listen(mut self) -> Self {
+        self.listening = true;
+        self
+    }
+
+    /// Whether the program passes on what the terminal sends.
+    pub(crate) fn listening(&self) -> bool {
+        self.listening
+    }
+
+    /// Whether the session has started.
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Sends an update, starting the session if it's the first. It doesn't
     /// start sooner because it belongs to the screen it starts on (§6.5), which
     /// the program may not have switched to when it asks for support. Returns
     /// whether the terminal could be written to.
-    pub(crate) fn update(&mut self, payload: &str) -> bool {
+    pub(crate) fn update(&mut self, payload: &str, full: bool) -> bool {
         let mut output = Vec::new();
         if !self.enabled {
             output.extend_from_slice(ENABLE);
+            if self.listening {
+                output.extend_from_slice(ACTIONS);
+            }
             self.enabled = true;
         }
         self.group = (self.group + 1) & 0x7fff_ffff;
-        output.extend_from_slice(sequences(payload, self.group).as_bytes());
+        output.extend_from_slice(sequences(payload, self.group, full).as_bytes());
         self.write(&output)
     }
 
@@ -234,16 +265,118 @@ fn read_until_fenced(tty: &mut impl Read, timeout: Duration) -> bool {
     false
 }
 
-/// A full update as escape sequences no longer than [`CHUNK`].
-fn sequences(payload: &str, group: u32) -> String {
-    const START: &str = "\x1b]508;t=update:f=1";
+/// One of the terminal's messages (§5, §9.3), as the program's framework read
+/// it: `CSI ? 508 ; … y`, or an OSC 508 text action. `None` for anything else,
+/// including kinds from later revisions and chunked text actions, which this
+/// doesn't put together yet.
+pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
+    if let Some(body) = sequence
+        .strip_prefix(b"\x1b[?508;")
+        .and_then(|body| body.strip_suffix(b"y"))
+    {
+        let numbers: Vec<u32> = std::str::from_utf8(body)
+            .ok()?
+            .split(';')
+            .map(|number| {
+                if number.is_empty() {
+                    Some(0)
+                } else {
+                    number.parse().ok()
+                }
+            })
+            .collect::<Option<_>>()?;
+        return match numbers.as_slice() {
+            // Never less than every terminal has to take.
+            [1, _version, _chunk, message, nodes, ..] => Some(Event::Capabilities(Capabilities {
+                message: Capabilities::MINIMUM
+                    .message
+                    .max((*message as usize).saturating_mul(1024)),
+                nodes: Capabilities::MINIMUM.nodes.max(*nodes as usize),
+            })),
+            [2] => Some(Event::Demand(false)),
+            [2, reason, ..] => Some(Event::Demand(*reason == 1)),
+            [3, ..] => Some(Event::Idle),
+            [4, high, low, code, rest @ ..] => {
+                let name = numeric_action(*code)?;
+                let id = match name {
+                    ActionName::Custom => Some(u16::try_from(*rest.first()?).ok()?),
+                    _ => None,
+                };
+                Some(Event::Action {
+                    node: high.checked_mul(65536)?.checked_add(*low)?,
+                    name,
+                    data: ActionData {
+                        id,
+                        ..ActionData::default()
+                    },
+                })
+            }
+            _ => None,
+        };
+    }
+    // ESC ] 508 ; t=action:node=2:do=set_value ; payload ST
+    let body = sequence.strip_prefix(b"\x1b]508;")?;
+    let body = body
+        .strip_suffix(b"\x1b\\")
+        .or_else(|| body.strip_suffix(b"\x07"))?;
+    let body = std::str::from_utf8(body).ok()?;
+    let (parameters, payload) = body.split_once(';')?;
+    let (mut kind, mut node, mut name, mut chunked) = (None, None, None, false);
+    for parameter in parameters.split(':') {
+        match parameter.split_once('=')? {
+            ("t", value) => kind = Some(value),
+            ("node", value) => node = value.parse().ok(),
+            ("do", value) => name = serde_json::from_value(value.into()).ok(),
+            ("i" | "n" | "m", _) => chunked = true,
+            _ => {}
+        }
+    }
+    if kind != Some("action") || chunked {
+        return None;
+    }
+    let payload = base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    Some(Event::Action {
+        node: node?,
+        name: name?,
+        data: serde_json::from_slice(&payload).ok()?,
+    })
+}
+
+/// The action a numeric code stands for (§9.1).
+fn numeric_action(code: u32) -> Option<ActionName> {
+    Some(match code {
+        1 => ActionName::Click,
+        2 => ActionName::Focus,
+        3 => ActionName::Expand,
+        4 => ActionName::Collapse,
+        5 => ActionName::Increment,
+        6 => ActionName::Decrement,
+        7 => ActionName::ScrollIntoView,
+        8 => ActionName::ScrollUp,
+        9 => ActionName::ScrollDown,
+        10 => ActionName::ShowContextMenu,
+        11 => ActionName::Dismiss,
+        12 => ActionName::Custom,
+        _ => return None,
+    })
+}
+
+/// An update as escape sequences no longer than [`CHUNK`].
+fn sequences(payload: &str, group: u32, full: bool) -> String {
     const END: &str = "\x1b\\";
+    let start = if full {
+        "\x1b]508;t=update:f=1"
+    } else {
+        "\x1b]508;t=update"
+    };
     let payload = STANDARD_NO_PAD.encode(payload);
-    if START.len() + 1 + payload.len() + END.len() <= CHUNK {
-        return format!("{START};{payload}{END}");
+    if start.len() + 1 + payload.len() + END.len() <= CHUNK {
+        return format!("{start};{payload}{END}");
     }
     // The longest parameters there can be leave this much room.
-    let room = CHUNK - START.len() - END.len() - ":i=2147483647:n=4294967295:m=1;".len();
+    let room = CHUNK - start.len() - END.len() - ":i=2147483647:n=4294967295:m=1;".len();
     let mut output = String::new();
     let mut rest = payload.as_str();
     let mut index = 0;
@@ -252,7 +385,7 @@ fn sequences(payload: &str, group: u32) -> String {
         let (chunk, after) = rest.split_at(room.min(rest.len()));
         let more = if after.is_empty() { "" } else { ":m=1" };
         let parameters = format!(":i={group}:n={index}{more};");
-        output.extend([START, &parameters, chunk, END]);
+        output.extend([start, &parameters, chunk, END]);
         rest = after;
         index += 1;
     }
@@ -291,8 +424,8 @@ mod tests {
     #[test]
     fn writes_short_updates_whole() {
         let mut terminal = Terminal::new(Vec::new());
-        assert!(terminal.update("{}"));
-        assert!(terminal.update("{}"));
+        assert!(terminal.update("{}", true));
+        assert!(terminal.update("{}", true));
         terminal.disable();
         terminal.disable();
         assert_eq!(
@@ -302,9 +435,72 @@ mod tests {
     }
 
     #[test]
+    fn asks_for_actions_and_sends_changes_when_listening() {
+        let mut terminal = Terminal::new(Vec::new()).listen();
+        assert!(terminal.update("{}", true));
+        assert!(terminal.update("{}", false));
+        assert_eq!(
+            terminal.out,
+            b"\x1b[?2508h\x1b[?2509h\x1b[?2510h\x1b]508;t=update:f=1;e30\x1b\\\x1b]508;t=update;e30\x1b\\"
+        );
+    }
+
+    #[test]
+    fn hears_the_terminal() {
+        let action = |node, name, id, value: Option<&str>| {
+            Some(format!(
+                "{:?}",
+                Event::Action {
+                    node,
+                    name,
+                    data: ActionData {
+                        id,
+                        value: value.map(Into::into),
+                        ..ActionData::default()
+                    },
+                }
+            ))
+        };
+        let heard = |sequence: &[u8]| parse(sequence).map(|event| format!("{event:?}"));
+        assert_eq!(
+            heard(b"\x1b[?508;1;1;4;1024;10000;7y"),
+            Some(format!(
+                "{:?}",
+                Event::Capabilities(Capabilities {
+                    message: 1024 * 1024,
+                    nodes: 10000
+                })
+            ))
+        );
+        assert_eq!(heard(b"\x1b[?508;2y"), Some("Demand(false)".into()));
+        assert_eq!(heard(b"\x1b[?508;2;1y"), Some("Demand(true)".into()));
+        assert_eq!(heard(b"\x1b[?508;3y"), Some("Idle".into()));
+        assert_eq!(
+            heard(b"\x1b[?508;4;0;6;1y"),
+            action(6, ActionName::Click, None, None)
+        );
+        assert_eq!(
+            heard(b"\x1b[?508;4;1;2;12;3y"),
+            action(65538, ActionName::Custom, Some(3), None)
+        );
+        assert_eq!(
+            heard(b"\x1b]508;t=action:node=2:do=set_value;eyJ2YWx1ZSI6ImNhcmdvIHQifQ\x1b\\"),
+            action(2, ActionName::SetValue, None, Some("cargo t"))
+        );
+        // Later kinds, unknown codes, other sequences and chunks are left alone.
+        assert_eq!(heard(b"\x1b[?508;9y"), None);
+        assert_eq!(heard(b"\x1b[?508;4;0;6;99y"), None);
+        assert_eq!(heard(b"\x1b[?2508;1$y"), None);
+        assert_eq!(
+            heard(b"\x1b]508;t=action:node=2:do=set_value:i=1:n=0:m=1;eyJ9\x1b\\"),
+            None
+        );
+    }
+
+    #[test]
     fn cuts_long_updates_up() {
         let payload = "x".repeat(10_000);
-        let output = sequences(&payload, 7);
+        let output = sequences(&payload, 7, true);
         let chunks: Vec<&str> = output.split_inclusive("\x1b\\").collect();
         assert_eq!(chunks.len(), 4);
         let mut joined = String::new();

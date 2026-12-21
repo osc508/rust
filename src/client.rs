@@ -166,6 +166,22 @@ impl Client {
         let _ = state.send();
     }
 
+    /// Handles one of the terminal's messages, if `sequence` is one: a whole
+    /// `CSI ? 508 ; … y` or OSC 508 sequence that the program's framework read
+    /// from the terminal, such as crossterm's `Event::Sequence`. Returns
+    /// whether it was. Only programs whose terminal was given
+    /// [`Terminal::listen`] receive these.
+    ///
+    /// [`Terminal::listen`]: crate::Terminal::listen
+    #[allow(clippy::must_use_candidate)] // a program may pass on everything
+    pub fn hear(&self, sequence: &[u8]) -> bool {
+        let Some(event) = crate::inband::parse(sequence) else {
+            return false;
+        };
+        self.shared.event(event);
+        true
+    }
+
     /// Takes the actions that have arrived.
     #[must_use]
     pub fn drain_actions(&self) -> Vec<Action> {
@@ -249,7 +265,7 @@ impl State {
                 self.offer_actions();
             }
             Event::Capabilities(limits) => self.limits = Some(limits),
-            Event::Demand(resync) if self.terminal.is_none() && !self.suspended => {
+            Event::Demand(resync) if self.answers_demand() && !self.suspended => {
                 // Only a terminal that turned an incremental update down counts
                 // against them, not a consumer attaching (§8.4).
                 if mem::take(&mut self.incremental) && resync {
@@ -261,7 +277,7 @@ impl State {
                 // published the tree.
                 let _ = self.send();
             }
-            Event::Idle if self.terminal.is_none() => {
+            Event::Idle if self.answers_demand() => {
                 self.wanted = false;
                 self.sent = None;
             }
@@ -273,6 +289,11 @@ impl State {
             }
         }
         None
+    }
+
+    /// Whether the terminal that has the trees can be heard asking for them.
+    fn answers_demand(&self) -> bool {
+        self.terminal.as_ref().is_none_or(Terminal::listening)
     }
 
     /// Tells an in-band terminal which actions can now be delivered, now that
@@ -312,12 +333,18 @@ impl State {
         if self.suspended {
             return Ok(());
         }
-        if !self.wanted && self.terminal.is_none() {
+        // One that can't be heard gets every tree. One that can gets the first,
+        // which starts the session, and then waits to be asked.
+        let waits = match &self.terminal {
+            None => true,
+            Some(terminal) => terminal.listening() && terminal.enabled(),
+        };
+        if !self.wanted && waits {
             return Ok(());
         }
         let limits = self.limits.unwrap_or(Capabilities::MINIMUM);
-        // In-band, actions arrive only over the socket.
-        let actions = self.terminal.is_none() || self.socket.is_some();
+        // In-band, actions arrive over the socket, or from the program.
+        let actions = self.answers_demand() || self.socket.is_some();
         let next = Compiled::new(tree, &mut self.ids, limits.nodes, actions)?;
         let seq = self.seq + 1;
         let changes = match &self.sent {
@@ -329,9 +356,7 @@ impl State {
         };
         let (json, full) = match changes {
             // A terminal that can't be heard may have asked for a full one.
-            Some((json, false))
-                if self.terminal.is_none() && self.resyncs < RESYNCS_BEFORE_FULL =>
-            {
+            Some((json, false)) if self.answers_demand() && self.resyncs < RESYNCS_BEFORE_FULL => {
                 (json, false)
             }
             _ => (next.full(&self.name, seq)?, true),
@@ -340,7 +365,7 @@ impl State {
             return Err(Error::TooLarge);
         }
         let sent = match (&mut self.terminal, &self.socket) {
-            (Some(terminal), _) => terminal.update(&json),
+            (Some(terminal), _) => terminal.update(&json, full),
             (None, Some(socket)) => socket.update(&json),
             (None, None) => false,
         };
@@ -557,6 +582,47 @@ mod tests {
         let trees = decoded(&written);
         assert_eq!(trees.len(), 3);
         assert!(trees[2].contains(r#""actions":["click"]"#));
+    }
+
+    #[test]
+    fn hears_demand_and_actions_in_band_when_listening() {
+        let path = std::env::temp_dir().join(format!("osc508-listen-{}.tty", std::process::id()));
+        let terminal = Terminal::new(std::fs::File::create(&path).unwrap()).listen();
+        let client = Client::new("test", Some(terminal));
+        let read = || std::fs::read_to_string(&path).unwrap();
+
+        // The first tree starts the session and asks for actions. Until a
+        // consumer wants trees, no more are sent.
+        client.publish(list(&["a"])).unwrap();
+        client.publish(list(&["b"])).unwrap();
+        let written = read();
+        assert!(written.starts_with("\x1b[?2508h\x1b[?2509h\x1b[?2510h\x1b]508;t=update:f=1;"));
+        assert_eq!(written.matches("t=update").count(), 1);
+        assert!(decoded(&written)[0].contains(r#""actions":["click"]"#));
+
+        // Other sequences aren't the protocol's.
+        assert!(!client.hear(b"\x1b[?2026;2$y"));
+        // demand gets a full tree, and then only changes.
+        assert!(client.hear(b"\x1b[?508;2y"));
+        client.publish(list(&["c"])).unwrap();
+        let written = read();
+        assert_eq!(written.matches(":f=1;").count(), 2);
+        assert_eq!(written.matches("t=update;").count(), 1);
+
+        // A click on the option in the tree the terminal has.
+        let (woken, wakes) = mpsc::channel();
+        client.set_waker(move || woken.send(()).unwrap());
+        assert!(client.hear(b"\x1b[?508;4;0;2;1y"));
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        let actions = client.drain_actions();
+        assert_eq!(actions[0].key, "option 0");
+        assert_eq!(actions[0].name, ActionName::Click);
+
+        // idle stops the trees until the next demand.
+        assert!(client.hear(b"\x1b[?508;3y"));
+        client.publish(list(&["d"])).unwrap();
+        assert_eq!(read().matches("t=update").count(), 3);
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// The trees in what was written to an in-band terminal.
