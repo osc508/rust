@@ -7,7 +7,7 @@ use std::{
     fmt,
 };
 
-/// Limits that hold whatever the terminal advertises (§14).
+/// Limits that hold whatever the terminal advertises (§13).
 const MAX_DEPTH: usize = 64;
 /// The most children an element can have.
 const MAX_CHILDREN: usize = 2000;
@@ -33,7 +33,7 @@ pub struct Tree {
     pub presentation: Presentation,
 }
 
-/// What a tree does to the terminal's own text (§12.3).
+/// What a tree does to the terminal's own text (§11.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Presentation {
@@ -55,7 +55,7 @@ pub struct Region {
     pub cursor: Option<u16>,
 }
 
-/// Makes an element's text fit the limits (§14) and the rules on it (§13.1).
+/// Makes an element's text fit the limits (§13) and the rules on it (§12.1).
 /// Leaves its children out.
 fn cleaned(element: &Element) -> Element {
     let text = |text: &Option<String>| text.as_ref().map(|text| clean(text, MAX_TEXT, false));
@@ -70,7 +70,7 @@ fn cleaned(element: &Element) -> Element {
     let value = element
         .value
         .as_ref()
-        .filter(|_| !element.protected) // never sent (§13.3)
+        .filter(|_| !element.protected) // never sent (§12.3)
         .map(|value| clean(value, MAX_VALUE, lines));
     // Offsets are in code points, and can't go past the end (§7.8).
     let length = value.as_deref().map_or(0, |value| value.chars().count());

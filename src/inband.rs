@@ -29,7 +29,7 @@ const DISABLE: &[u8] = b"\x1b[?2508l";
 const FENCE: &[u8] = b"\x1b[c";
 /// How long to wait for the terminal to answer the fence (§6.6).
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
-/// The largest escape sequence every terminal accepts (§14).
+/// The largest escape sequence every terminal accepts (§13).
 const CHUNK: usize = 4096;
 /// How long to wait for a terminal that answers neither question.
 const TIMEOUT: Duration = Duration::from_millis(500);

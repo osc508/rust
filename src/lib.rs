@@ -1,5 +1,5 @@
 #![doc = include_str!("../README.md")]
-// Nothing here logs what a tree says (§13.4).
+// Nothing here logs what a tree says (§12.4).
 
 #[cfg(not(unix))]
 compile_error!("osc508 needs Unix");
@@ -24,7 +24,7 @@ struct Capabilities {
 }
 
 impl Capabilities {
-    /// What every terminal has to accept (§14).
+    /// What every terminal has to accept (§13).
     const MINIMUM: Self = Self {
         message: 256 * 1024,
         nodes: 2000,
