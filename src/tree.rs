@@ -26,6 +26,20 @@ pub struct Tree {
     /// The key of the element the user's attention is on. The root stands in
     /// for one that isn't in the tree.
     pub focus: String,
+    /// The part of the screen an inline program draws in, which bounds are
+    /// relative to. `None` for a fullscreen program.
+    pub region: Option<Region>,
+}
+
+/// The rows of the screen that an inline program draws in (§7.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Region {
+    /// How many rows.
+    pub rows: u16,
+    /// Which of them the cursor is on once a frame is drawn, from 0. `None`
+    /// means the last one, where most inline programs leave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u16>,
 }
 
 /// Makes an element's text fit the limits (§14) and the rules on it (§13.1).
@@ -175,6 +189,8 @@ pub(crate) struct Compiled {
     nodes: HashMap<u32, Node>,
     /// The ids, parents first.
     order: Vec<u32>,
+    /// The region as JSON, `null` for none.
+    region: String,
 }
 
 impl Compiled {
@@ -186,6 +202,7 @@ impl Compiled {
             focus: root,
             nodes: HashMap::new(),
             order: Vec::new(),
+            region: serde_json::to_string(&tree.region).map_err(|_| Error::Json)?,
         };
         let mut placed = HashSet::from([tree.root.key.as_str()]);
         let mut waiting = vec![(&tree.root, 1)];
@@ -233,9 +250,10 @@ impl Compiled {
         let name = serde_json::to_string(&clean(name, MAX_TEXT, false)).map_err(|_| Error::Json)?;
         let nodes: Vec<&str> = self.order.iter().map(|id| &*self.nodes[id].json).collect();
         Ok(format!(
-            r#"{{"seq":{seq},"full":true,"root":{},"focus":{},"name":{name},"nodes":[{}]}}"#,
+            r#"{{"seq":{seq},"full":true,"root":{},"focus":{},"name":{name},"region":{},"nodes":[{}]}}"#,
             self.root,
             self.focus,
+            self.region,
             nodes.join(",")
         ))
     }
@@ -250,11 +268,17 @@ impl Compiled {
             .filter(|id| old.nodes.get(id).map(|n| &n.json) != Some(&self.nodes[id].json))
             .map(|id| &*self.nodes[id].json)
             .collect();
-        if nodes.is_empty() && self.root == old.root && self.focus == old.focus {
+        let region = self.region != old.region;
+        if nodes.is_empty() && self.root == old.root && self.focus == old.focus && !region {
             return None;
         }
+        let region = if region {
+            format!(r#""region":{},"#, self.region)
+        } else {
+            String::new()
+        };
         let json = format!(
-            r#"{{"seq":{seq},"root":{},"focus":{},"nodes":[{}]}}"#,
+            r#"{{"seq":{seq},"root":{},"focus":{},{region}"nodes":[{}]}}"#,
             self.root,
             self.focus,
             nodes.join(",")
@@ -295,6 +319,7 @@ pub(crate) mod tests {
                 ..Element::new("list")
             },
             focus: "option 0".into(),
+            region: None,
         }
     }
 
@@ -305,7 +330,7 @@ pub(crate) mod tests {
         assert_eq!(
             one.full("t", 1).unwrap(),
             concat!(
-                r#"{"seq":1,"full":true,"root":1,"focus":2,"name":"t","nodes":["#,
+                r#"{"seq":1,"full":true,"root":1,"focus":2,"name":"t","region":null,"nodes":["#,
                 r#"{"id":1,"children":[2,3,4],"role":"listbox"},"#,
                 r#"{"id":2,"role":"option","label":"a","actions":["click"]},"#,
                 r#"{"id":3,"role":"option","label":"b","actions":["click"]},"#,
@@ -343,7 +368,29 @@ pub(crate) mod tests {
         );
         tree.root.children[0].bounds = Some([2, 1, 10, 1]);
         let two = Compiled::new(&tree, &mut ids, 2000).unwrap();
-        assert!(two.since(&one, 2).unwrap().0.contains(r#""bounds":[2,1,10,1]"#));
+        let (update, _) = two.since(&one, 2).unwrap();
+        assert!(update.contains(r#""bounds":[2,1,10,1]"#) && !update.contains("region"));
+
+        tree.region = Some(Region {
+            rows: 5,
+            cursor: Some(0),
+        });
+        let inline = Compiled::new(&tree, &mut ids, 2000).unwrap();
+        assert_eq!(
+            inline.since(&two, 3).unwrap().0,
+            r#"{"seq":3,"root":1,"focus":2,"region":{"rows":5,"cursor":0},"nodes":[]}"#
+        );
+        tree.region = Some(Region {
+            rows: 5,
+            cursor: None,
+        });
+        let cursor_at_end = Compiled::new(&tree, &mut ids, 2000).unwrap();
+        assert!(
+            cursor_at_end
+                .full("t", 4)
+                .unwrap()
+                .contains(r#""region":{"rows":5},"#)
+        );
     }
 
     #[test]
@@ -389,6 +436,7 @@ pub(crate) mod tests {
         let deep = Tree {
             root: deep,
             focus: String::new(),
+            region: None,
         };
         let compiled = Compiled::new(&deep, &mut Ids::default(), 2000);
         assert_eq!(compiled.map(|_| ()), Err(Error::TooDeep));

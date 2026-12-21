@@ -13,7 +13,7 @@ mod tree;
 pub use client::Client;
 pub use element::{ActionName, Checked, CustomAction, Element, Live, Role};
 pub use inband::{Probe, Terminal, probe};
-pub use tree::{Error, Tree};
+pub use tree::{Error, Region, Tree};
 
 /// The protocol version spoken.
 const VERSION: u32 = 1;
