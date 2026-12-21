@@ -235,6 +235,12 @@ pub struct Element {
     /// How changes to it are announced.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live: Option<Live>,
+    /// Where it is on screen: `[col, row, cols, rows]` in cells, from the
+    /// program's top-left cell (§7.5). Terminals use it to show what a screen
+    /// reader is reading, so send it for the focused element and for elements
+    /// that take actions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<[u16; 4]>,
 }
 
 /// Whether to leave a flag out.

@@ -331,6 +331,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sends_bounds_and_their_changes() {
+        let mut ids = Ids::default();
+        let mut tree = list(&["a"]);
+        tree.root.children[0].bounds = Some([2, 0, 10, 1]);
+        let one = Compiled::new(&tree, &mut ids, 2000).unwrap();
+        assert!(
+            one.full("t", 1)
+                .unwrap()
+                .contains(r#""label":"a","actions":["click"],"bounds":[2,0,10,1]}"#)
+        );
+        tree.root.children[0].bounds = Some([2, 1, 10, 1]);
+        let two = Compiled::new(&tree, &mut ids, 2000).unwrap();
+        assert!(two.since(&one, 2).unwrap().0.contains(r#""bounds":[2,1,10,1]"#));
+    }
+
+    #[test]
     fn accepts_only_its_own_custom_actions() {
         let mut tree = list(&["a"]);
         tree.root.custom_actions = vec![CustomAction {
