@@ -54,29 +54,44 @@ for action in client.drain_actions() {
 # Ok::<(), osc508::Error>(())
 ```
 
-## Hearing the terminal
+## Handling input
 
-Everything travels in-band, as escape sequences on the terminal itself.
-`Client::start` opens the terminal and asks whether it supports the protocol.
-Pass what the program reads from the terminal to `Client::feed`, split anywhere.
-`feed` returns whether the input was nothing but the protocol's, so a program
-that passes whole sequences can drop those.
+Pass everything your program reads from the terminal through `client.feed`
+before you handle it yourself.
 
-A program on a framework that reads the terminal itself needs the framework to
-pass on the sequences it doesn't know, as the
-[OSC 508 crossterm patch](https://github.com/osc508/crossterm/tree/osc508) does
-with its `unknown-sequences` feature:
+OSC 508 is two-way, so the terminal sends messages back to your program. They
+arrive mixed in with key presses. The client needs to see them to know when to
+send the accessibility tree, and when the user has clicked something.
+
+`feed` returns `true` when the input was for the client, so your own input
+handling can skip it:
 
 ```rust,ignore
-// In the event loop:
-if let Event::Sequence(sequence) = event {
-    client.feed(&sequence.to_bytes());
+let input = read_input();
+
+if !client.feed(input) {
+    // Not an OSC 508 message, so handle it as usual.
+    handle_key(input);
 }
 ```
 
-A program that waits for something other than the terminal's input can set a
-callback with `Client::set_waker`, for when the terminal wants a tree or an
-action has arrived.
+### With crossterm
+
+crossterm drops OSC 508 messages before your program sees them. Use our [patched
+version](https://github.com/osc508/crossterm/tree/osc508) with the
+`unknown-sequences` feature, which passes them on as `Event::Sequence`:
+
+```rust,ignore
+match event::read()? {
+    // For the client
+    Event::Sequence(sequence) => {
+        client.feed(&sequence.to_bytes());
+    }
+    // For your program
+    Event::Key(key) => handle_key(key),
+    _ => {}
+}
+```
 
 ## Without hearing it
 
