@@ -455,11 +455,16 @@ impl Compiled {
     /// Takes the control characters out of text for the program to put in an
     /// element, except for those that somebody could have typed into it.
     pub(crate) fn typed(&self, id: u32, text: &str) -> String {
-        let lines = self.nodes.get(&id).is_some_and(|node| node.lines);
-        text.chars()
-            .filter(|c| !c.is_control() || (lines && matches!(c, '\n' | '\t')))
-            .collect()
+        typed(text, self.nodes.get(&id).is_some_and(|node| node.lines))
     }
+}
+
+/// Text without control characters, except for line breaks and tabs if it can
+/// have `lines`.
+pub(crate) fn typed(text: &str, lines: bool) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || (lines && matches!(c, '\n' | '\t')))
+        .collect()
 }
 
 #[cfg(test)]

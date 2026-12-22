@@ -268,12 +268,12 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
             [4, high, low, code, rest @ ..] => {
                 let mut action = Action::new("", numeric_action(*code)?);
                 if action.name == ActionName::Custom {
-                    action.custom_id = Some(u16::try_from(*rest.first()?).ok()?);
+                    let id = u16::try_from(*rest.first()?).ok().filter(|id| *id != 0)?;
+                    action.custom_id = Some(id);
                 }
-                Some(Event::Action {
-                    node: high.checked_mul(65536)?.checked_add(*low)?,
-                    action,
-                })
+                let (high, low) = (u16::try_from(*high).ok()?, u16::try_from(*low).ok()?);
+                let node = u32::from(high) << 16 | u32::from(low);
+                (node != 0).then_some(Event::Action { node, action })
             }
             _ => None,
         };
@@ -287,9 +287,10 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
     let (parameters, payload) = body.split_once(';')?;
     let (mut kind, mut node, mut name, mut chunked) = (None, None, None, false);
     for parameter in parameters.split(':') {
-        match parameter.split_once('=')? {
+        // One without a value is skipped, like one with an unknown key.
+        match parameter.split_once('=').unwrap_or_default() {
             ("t", value) => kind = Some(value),
-            ("node", value) => node = value.parse().ok(),
+            ("node", value) => node = value.parse().ok().filter(|id| *id != 0),
             ("do", value) => name = serde_json::from_value(value.into()).ok(),
             ("i" | "n" | "m", _) => chunked = true,
             _ => {}
@@ -446,6 +447,74 @@ mod tests {
             heard(b"\x1b]508;t=action:node=2:do=set_value:i=1:n=0:m=1;eyJ9\x1b\\"),
             None
         );
+    }
+
+    /// The spec's shared examples of what a terminal sends. The file is a copy
+    /// of <https://github.com/osc508/spec/blob/main/tests/replies.json>.
+    #[test]
+    fn follows_the_shared_examples() {
+        use serde_json::{Value, json};
+        let examples: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/replies.json")).unwrap();
+        let mut wrong = Vec::new();
+        for example in &examples {
+            let lines = example["node"]["multiline"] == true;
+            let mut scanner = Scanner::default();
+            let mut found = Vec::new();
+            for read in example["reads"].as_array().unwrap() {
+                let (sequences, _) = scanner.scan(read.as_str().unwrap().as_bytes());
+                found.extend(sequences.iter().filter_map(|sequence| parse(sequence)));
+            }
+            let found: Vec<Value> = found
+                .into_iter()
+                .map(|event| match event {
+                    Event::Supported(supported) => json!({"supported": supported}),
+                    Event::Capabilities(limits) => json!({
+                        "kind": "capabilities",
+                        "chunk": limits.chunk,
+                        "message": limits.message,
+                        "nodes": limits.nodes,
+                    }),
+                    Event::Demand(resync) => json!({"kind": "demand", "reason": u8::from(resync)}),
+                    Event::Idle => json!({"kind": "idle"}),
+                    Event::Action { node, action } => {
+                        let mut found =
+                            json!({"kind": "action", "node": node, "action": action.name});
+                        if let Some(id) = action.custom_id {
+                            found["custom_id"] = id.into();
+                        }
+                        if let Some(value) = action.value {
+                            found["value"] = crate::tree::typed(&value, lines).into();
+                        }
+                        if let Some(num) = action.num {
+                            found["num"] = num.into();
+                        }
+                        if let Some(selection) = action.selection {
+                            found["anchor"] = selection.anchor.into();
+                            found["focus"] = selection.focus.into();
+                        }
+                        found
+                    }
+                })
+                .collect();
+            // Every number as a float, so that 42 and 42.0 are the same.
+            let same = |value: &Value| {
+                let mut value = value.clone();
+                for message in value.as_array_mut().unwrap() {
+                    for field in message.as_object_mut().unwrap().values_mut() {
+                        if let Some(number) = field.as_f64() {
+                            *field = number.into();
+                        }
+                    }
+                }
+                value
+            };
+            let found = Value::from(found);
+            if same(&found) != same(&example["expect"]) {
+                wrong.push(format!("{}: {found}", example["name"]));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
