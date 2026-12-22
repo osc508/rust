@@ -2,17 +2,14 @@
 
 use crate::element::{ActionName, Element, Role, Selection};
 use serde::Serialize;
-use std::{
-    collections::{HashMap, HashSet},
-    fmt,
-};
+use std::{collections::HashMap, fmt};
 
 /// Limits that hold whatever the terminal advertises (§13).
 const MAX_DEPTH: usize = 64;
 /// The most children an element can have.
 const MAX_CHILDREN: usize = 2000;
 /// The longest label, description or name, in bytes.
-const MAX_TEXT: usize = 1024;
+pub(crate) const MAX_TEXT: usize = 1024;
 /// The longest value, in bytes.
 const MAX_VALUE: usize = 16 * 1024;
 /// The most custom actions on one element.
@@ -23,8 +20,8 @@ const MAX_CUSTOM_ACTIONS: usize = 16;
 pub struct Tree {
     /// The outermost element.
     pub root: Element,
-    /// The key of the element the user's attention is on. The root stands in
-    /// for one that isn't in the tree.
+    /// The key of the element the user's attention is on. Empty, or missing
+    /// from the tree, means the root.
     pub focus: String,
     /// The part of the screen an inline program draws in, which bounds are
     /// relative to. `None` for a fullscreen program.
@@ -123,8 +120,8 @@ pub(crate) fn clean(text: &str, limit: usize, lines: bool) -> String {
     text
 }
 
-/// Why a tree can't be sent. These are bugs in the program: the terminal would
-/// turn the tree down too.
+/// Why a tree can't be sent. All but [`Error::Write`] are bugs in the program:
+/// the terminal would turn the tree down too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -140,6 +137,8 @@ pub enum Error {
     TooLarge,
     /// It can't be written as JSON.
     Json,
+    /// The terminal can't be written to.
+    Write,
 }
 
 impl fmt::Display for Error {
@@ -151,6 +150,7 @@ impl fmt::Display for Error {
             Self::DuplicateKey => "two elements have the same key",
             Self::TooLarge => "the update is larger than the terminal takes",
             Self::Json => "the tree can't be written as JSON",
+            Self::Write => "the terminal can't be written to",
         })
     }
 }
@@ -216,6 +216,68 @@ struct Node {
     custom_actions: Vec<u16>,
 }
 
+/// An element that has been given its id.
+struct Placed<'a> {
+    element: &'a Element,
+    /// The element's own key, or the one it gets for its place.
+    key: String,
+    id: u32,
+    children: Vec<u32>,
+}
+
+/// Gives `element` and everything inside it ids, parents first, and returns its
+/// own. `fallback` is its key if it doesn't have one.
+fn place<'a>(
+    element: &'a Element,
+    fallback: &str,
+    depth: usize,
+    max_nodes: usize,
+    ids: &mut Ids,
+    placed: &mut HashMap<String, u32>,
+    all: &mut Vec<Placed<'a>>,
+) -> Result<u32, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::TooDeep);
+    }
+    if element.children.len() > MAX_CHILDREN {
+        return Err(Error::TooManyChildren);
+    }
+    if placed.len() >= max_nodes {
+        return Err(Error::TooManyNodes);
+    }
+    let key = if element.key.is_empty() {
+        fallback
+    } else {
+        &element.key
+    };
+    let id = ids.get(key);
+    if placed.insert(key.to_owned(), id).is_some() {
+        return Err(Error::DuplicateKey);
+    }
+    let index = all.len();
+    all.push(Placed {
+        element,
+        key: key.to_owned(),
+        id,
+        children: Vec::new(),
+    });
+    let mut children = Vec::with_capacity(element.children.len());
+    for (index, child) in element.children.iter().enumerate() {
+        let fallback = format!("{key}\0/{index}");
+        children.push(place(
+            child,
+            &fallback,
+            depth + 1,
+            max_nodes,
+            ids,
+            placed,
+            all,
+        )?);
+    }
+    all[index].children = children;
+    Ok(id)
+}
+
 /// A tree with node ids, ready to compare and send.
 #[derive(Debug)]
 pub(crate) struct Compiled {
@@ -242,57 +304,45 @@ impl Compiled {
         max_nodes: usize,
         actions: bool,
     ) -> Result<Self, Error> {
-        let root = ids.get(&tree.root.key);
+        // Every element first, because relationships can point forwards.
+        let mut placed = HashMap::new();
+        let mut all = Vec::new();
+        let root = place(
+            &tree.root,
+            "\0root",
+            1,
+            max_nodes,
+            ids,
+            &mut placed,
+            &mut all,
+        )?;
         let mut compiled = Self {
             root,
-            focus: root,
+            focus: placed.get(&tree.focus).copied().unwrap_or(root),
             nodes: HashMap::new(),
             order: Vec::new(),
             region: serde_json::to_string(&tree.region).map_err(|_| Error::Json)?,
             presentation: serde_json::to_string(&tree.presentation).map_err(|_| Error::Json)?,
         };
-        // Every element first, because relationships can point forwards.
-        let mut placed = HashSet::from([tree.root.key.as_str()]);
-        let mut waiting = vec![(&tree.root, 1)];
-        let mut all = Vec::new();
-        while let Some((element, depth)) = waiting.pop() {
-            let children = &element.children;
-            if depth > MAX_DEPTH {
-                return Err(Error::TooDeep);
-            }
-            if children.len() > MAX_CHILDREN {
-                return Err(Error::TooManyChildren);
-            }
-            if !children.iter().all(|child| placed.insert(&child.key)) {
-                return Err(Error::DuplicateKey);
-            }
-            if placed.len() > max_nodes {
-                return Err(Error::TooManyNodes);
-            }
-            waiting.extend(children.iter().rev().map(|child| (child, depth + 1)));
-            let id = ids.get(&element.key);
-            let children: Vec<u32> = children.iter().map(|child| ids.get(&child.key)).collect();
-            all.push((element, id, children));
-        }
 
         // Keys of elements that aren't in the tree are left out.
-        let mut related = |keys: &[String]| -> Vec<u32> {
+        let related = |keys: &[String]| -> Vec<u32> {
             keys.iter()
-                .filter(|key| placed.contains(key.as_str()))
-                .map(|key| ids.get(key))
+                .filter_map(|key| placed.get(key).copied())
                 .collect()
         };
-        for (original, id, children) in all {
-            if original.key == tree.focus {
-                compiled.focus = id;
-            }
+        for Placed {
+            element: original,
+            key,
+            id,
+            children,
+        } in all
+        {
             let labelled_by = related(&original.labelled_by);
             let described_by = related(&original.described_by);
             let controls = related(&original.controls);
-            let active = original
-                .active_descendant
-                .as_ref()
-                .and_then(|key| related(std::slice::from_ref(key)).first().copied());
+            let active = original.active_descendant.as_ref();
+            let active = active.and_then(|key| placed.get(key).copied());
             let mut element = cleaned(original);
             if !actions {
                 element.actions.clear();
@@ -309,7 +359,7 @@ impl Compiled {
             };
             let node = Node {
                 json: serde_json::to_string(&wire).map_err(|_| Error::Json)?,
-                key: element.key,
+                key,
                 actions: element.actions,
                 custom_actions: element.custom_actions.iter().map(|a| a.id).collect(),
             };
@@ -536,6 +586,19 @@ pub(crate) mod tests {
         };
         let compiled = Compiled::new(&deep, &mut Ids::default(), 2000, true);
         assert_eq!(compiled.map(|_| ()), Err(Error::TooDeep));
+    }
+
+    #[test]
+    fn names_elements_without_a_key_after_their_place() {
+        let mut tree = list(&["a", "b"]);
+        for option in &mut tree.root.children {
+            option.key.clear();
+        }
+        let mut ids = Ids::default();
+        let one = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
+        assert_eq!(one.nodes.len(), 3);
+        let two = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
+        assert_eq!(two.since(&one, 2), None);
     }
 
     #[test]

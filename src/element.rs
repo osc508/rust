@@ -155,7 +155,8 @@ pub struct Element {
     /// Names the element, and has to be the same from one tree to the next for
     /// the terminal to see it as the same element. Use something that belongs to
     /// the thing shown, such as a file's path, rather than its row. Keys are
-    /// unique in the whole tree, and aren't sent.
+    /// unique in the whole tree, and aren't sent. An element with an empty one
+    /// is named after its parent and its place in it.
     #[serde(skip)]
     pub key: String,
     /// What's inside it, in reading order.
