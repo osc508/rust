@@ -46,12 +46,15 @@ if client.wanted() {
         }],
         ..Element::new("files")
     };
-    client.publish(&Tree { root: files, focus: "file:main.rs".into(), ..Tree::default() })?;
+    let tree = Tree { root: files, focus: "file:main.rs".into(), ..Tree::default() };
+    if let Err(error) = client.publish(&tree) {
+        log_error(error);
+    }
 }
 for action in client.drain_actions() {
     println!("{:?} {}", action.name, action.key);
 }
-# Ok::<(), osc508::Error>(())
+# fn log_error(_: osc508::Error) {}
 ```
 
 ## Handling input

@@ -52,12 +52,17 @@ pub struct Region {
     pub cursor: Option<u16>,
 }
 
+/// Whether an element's value can have more than one line.
+fn has_lines(element: &Element) -> bool {
+    element.multiline || matches!(element.role, Role::Document | Role::Code | Role::Log)
+}
+
 /// Makes an element's text fit the limits (§13) and the rules on it (§12.1).
 /// Leaves its children out.
 fn cleaned(element: &Element) -> Element {
     let text = |text: &Option<String>| text.as_ref().map(|text| clean(text, MAX_TEXT, false));
-    let lines =
-        element.multiline || matches!(element.role, Role::Document | Role::Code | Role::Log);
+    // JSON has no others.
+    let finite = |number: Option<f64>| number.filter(|number| number.is_finite());
     let mut custom_actions = element.custom_actions.clone();
     custom_actions.retain(|action| action.id != 0); // from 1 (§9.2)
     custom_actions.truncate(MAX_CUSTOM_ACTIONS);
@@ -68,7 +73,7 @@ fn cleaned(element: &Element) -> Element {
         .value
         .as_ref()
         .filter(|_| !element.protected) // never sent (§12.3)
-        .map(|value| clean(value, MAX_VALUE, lines));
+        .map(|value| clean(value, MAX_VALUE, has_lines(element)));
     // Offsets are in code points, and can't go past the end (§7.8).
     let length = value.as_deref().map_or(0, |value| value.chars().count());
     let selection = element
@@ -93,6 +98,10 @@ fn cleaned(element: &Element) -> Element {
         described_by: Vec::new(),
         controls: Vec::new(),
         active_descendant: None,
+        num: finite(element.num),
+        min: finite(element.min),
+        max: finite(element.max),
+        step: finite(element.step),
         ..*element
     }
 }
@@ -132,6 +141,7 @@ pub enum Error {
     /// An element has too many children.
     TooManyChildren,
     /// Two elements have the same key.
+    #[deprecated = "a second element with the same key is named after its place instead"]
     DuplicateKey,
     /// The update is larger than the terminal takes.
     TooLarge,
@@ -147,6 +157,7 @@ impl fmt::Display for Error {
             Self::TooDeep => "the tree is more than 64 levels deep",
             Self::TooManyNodes => "the tree has more nodes than the terminal takes",
             Self::TooManyChildren => "an element has more than 2000 children",
+            #[allow(deprecated)]
             Self::DuplicateKey => "two elements have the same key",
             Self::TooLarge => "the update is larger than the terminal takes",
             Self::Json => "the tree can't be written as JSON",
@@ -214,6 +225,8 @@ struct Node {
     actions: Vec<ActionName>,
     /// The custom actions it accepts.
     custom_actions: Vec<u16>,
+    /// Whether its value can have more than one line.
+    lines: bool,
 }
 
 /// An element that has been given its id.
@@ -245,19 +258,22 @@ fn place<'a>(
     if placed.len() >= max_nodes {
         return Err(Error::TooManyNodes);
     }
-    let key = if element.key.is_empty() {
-        fallback
+    // A second element with a key is named after its place, so that the rest of
+    // the tree still gets through.
+    let mut key = if element.key.is_empty() || placed.contains_key(&element.key) {
+        fallback.to_owned()
     } else {
-        &element.key
+        element.key.clone()
     };
-    let id = ids.get(key);
-    if placed.insert(key.to_owned(), id).is_some() {
-        return Err(Error::DuplicateKey);
+    while placed.contains_key(&key) {
+        key.push('\0');
     }
+    let id = ids.get(&key);
+    placed.insert(key.clone(), id);
     let index = all.len();
     all.push(Placed {
         element,
-        key: key.to_owned(),
+        key: key.clone(),
         id,
         children: Vec::new(),
     });
@@ -362,6 +378,7 @@ impl Compiled {
                 key,
                 actions: element.actions,
                 custom_actions: element.custom_actions.iter().map(|a| a.id).collect(),
+                lines: has_lines(original),
             };
             compiled.nodes.insert(id, node);
             compiled.order.push(id);
@@ -433,6 +450,15 @@ impl Compiled {
             node.actions.contains(&action)
         };
         listed.then_some(&*node.key)
+    }
+
+    /// Takes the control characters out of text for the program to put in an
+    /// element, except for those that somebody could have typed into it.
+    pub(crate) fn typed(&self, id: u32, text: &str) -> String {
+        let lines = self.nodes.get(&id).is_some_and(|node| node.lines);
+        text.chars()
+            .filter(|c| !c.is_control() || (lines && matches!(c, '\n' | '\t')))
+            .collect()
     }
 }
 
@@ -567,10 +593,6 @@ pub(crate) mod tests {
         assert_eq!(compile(&list(&["a", "b"])), Ok(()));
         assert_eq!(compile(&list(&["a", "b", "c"])), Err(Error::TooManyNodes));
 
-        let mut repeated = list(&["a"]);
-        repeated.root.children[0].children = vec![Element::new("list")];
-        assert_eq!(compile(&repeated), Err(Error::DuplicateKey));
-
         let mut deep = Element::new("0");
         for key in 1..65 {
             deep = Element {
@@ -599,6 +621,42 @@ pub(crate) mod tests {
         assert_eq!(one.nodes.len(), 3);
         let two = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         assert_eq!(two.since(&one, 2), None);
+    }
+
+    #[test]
+    fn names_elements_after_their_place_if_their_key_is_taken() {
+        let mut tree = list(&["a", "b", "c"]);
+        tree.root.children[2].key = "option 0".into();
+        let mut ids = Ids::default();
+        let one = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
+        assert_eq!(one.nodes.len(), 4);
+        assert_eq!(one.focus, 2);
+        assert_eq!(one.accepts(2, ActionName::Click, None), Some("option 0"));
+        assert_eq!(one.accepts(4, ActionName::Click, None), Some("list\0/2"));
+        let two = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
+        assert_eq!(two.since(&one, 2), None);
+    }
+
+    #[test]
+    fn leaves_out_numbers_that_json_cant_have() {
+        let mut tree = list(&["a"]);
+        tree.root.num = Some(f64::NAN);
+        tree.root.min = Some(0.5);
+        tree.root.max = Some(f64::INFINITY);
+        let compiled = Compiled::new(&tree, &mut Ids::default(), 2000, true).unwrap();
+        let json = compiled.full("t", 1).unwrap();
+        assert!(json.contains(r#""min":0.5"#));
+        assert!(!json.contains(r#""num""#) && !json.contains(r#""max""#));
+    }
+
+    #[test]
+    fn takes_control_characters_out_of_values_set_from_outside() {
+        let mut tree = list(&["a", "b"]);
+        tree.root.children[1].multiline = true;
+        let compiled = Compiled::new(&tree, &mut Ids::default(), 2000, true).unwrap();
+        let value = "ls\n\t\u{1b}[2J\u{9b}rm\r";
+        assert_eq!(compiled.typed(2, value), "ls[2Jrm");
+        assert_eq!(compiled.typed(3, value), "ls\n\t[2Jrm");
     }
 
     #[test]
@@ -653,5 +711,14 @@ pub(crate) mod tests {
             ..Element::new("password")
         };
         assert_eq!(cleaned(&secret).value, None);
+        let empty = Element {
+            value: Some(String::new()),
+            ..Element::new("field")
+        };
+        assert!(
+            serde_json::to_string(&cleaned(&empty))
+                .unwrap()
+                .contains(r#""value":"""#)
+        );
     }
 }

@@ -39,7 +39,9 @@ pub struct Action {
     pub name: ActionName,
     /// The id of the custom action, for [`ActionName::Custom`].
     pub custom_id: Option<u16>,
-    /// The new value, for [`ActionName::SetValue`] on an element with text.
+    /// The new value, for [`ActionName::SetValue`] on an element with text. It
+    /// has no control characters, except for line breaks and tabs if the element
+    /// is multiline.
     pub value: Option<String>,
     /// The new value, for [`ActionName::SetValue`] on an element with a number.
     pub num: Option<f64>,
@@ -354,6 +356,9 @@ impl State {
                     sent.and_then(|sent| sent.accepts(node, action.name, action.custom_id))
                 {
                     key.clone_into(&mut action.key);
+                    if let (Some(sent), Some(value)) = (sent, &mut action.value) {
+                        *value = sent.typed(node, value);
+                    }
                     self.actions.push_back(action);
                     return true;
                 }
@@ -646,6 +651,13 @@ mod tests {
         assert_eq!(wakes.load(Ordering::Relaxed), 2);
         let expected = Action::new("option 1", ActionName::Click);
         assert_eq!(client.drain_actions(), [expected]);
+
+        let mut tree = list(&["a"]);
+        tree.root.actions = vec![ActionName::SetValue];
+        client.publish(&tree).unwrap();
+        // {"value":"a\\nb"}
+        client.feed(b"\x1b]508;t=action:node=1:do=set_value;eyJ2YWx1ZSI6ImFcbmIifQ\x1b\\");
+        assert_eq!(client.drain_actions()[0].value.as_deref(), Some("ab"));
     }
 
     /// The full trees in what was written.
