@@ -12,8 +12,8 @@ cat > target/doc/index.html <<'HTML'
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>osc508 for Rust</title>
+<title>OSC 508 for Rust</title>
 <meta http-equiv="refresh" content="0; url=osc508/index.html">
-<a href="osc508/index.html">osc508 for Rust</a>
+<a href="osc508/index.html">OSC 508 for Rust</a>
 </html>
 HTML

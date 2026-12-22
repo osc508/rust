@@ -1,10 +1,10 @@
-# osc508 for Rust
+# OSC 508 for Rust
 
 [OSC 508](https://osc508.github.io) is a draft escape sequence protocol that
 lets a terminal program describe its interface using semantics similar to ARIA
-alongside each frame it draws. OSC 508 support enables screen readers and AI
-agents to work with lists, text fields and buttons instead of a grid of
-characters.
+alongside each frame it draws. OSC 508 support gives assistive technology such
+as screen readers access to a semantic tree representation of the UI instead of
+a grid of characters.
 
 This library adds OSC 508 support to terminal programs written in Rust. After
 each frame, give it an accessibility tree that describes what's on screen. It
