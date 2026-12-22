@@ -117,8 +117,3 @@ you exit with `std::process::exit`, nothing gets dropped, so call
 Suspending and dropping wait for the terminal's last messages. That's usually
 instant, but can take up to a second. Make sure nothing else is reading input
 during that time.
-
-## Testing a program
-
-`format` writes a tree out for snapshot tests (§11.5). Nothing in the library
-logs what a tree says.
