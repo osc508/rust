@@ -93,29 +93,30 @@ match event::read()? {
 }
 ```
 
-## Without hearing it
+## Opening other programs and exiting
 
-A program whose input parser can't pass sequences on calls `Client::probe`
-instead, before anything else reads the terminal's input:
+Some programs hand the terminal over to another one for a while, such as when
+lazygit opens your editor to write a commit message. Tell the client before you
+do that, and again when you're back:
 
 ```rust,ignore
-let (client, unread) = Client::probe("myapp"); // unread was typed meanwhile
+client.suspend();
+open_editor();
+client.resume();
 ```
 
-After that this only writes to the terminal. It can't hear the terminal ask for
-a tree, so trees are always wanted, it sends a whole one whenever something
-changes, and it offers no actions. The terminal still sends `CSI ?` sequences of
-its own at any time, so the program's input parser has to skip those that it
-doesn't know. crossterm 0.29 doesn't: it swallows every key until the next `c` or
-`u`, so programs on it can't use the protocol.
+While the client is suspended, the terminal stops showing your program's
+accessibility tree and stops sending it messages. Without this, a screen reader
+could keep describing your program while the editor is open, and leftover OSC
+508 messages could end up in the editor as if the user had typed them.
 
-## Suspending and exiting
+When your program exits, the client does the same cleanup as it's dropped. If
+you exit with `std::process::exit`, nothing gets dropped, so call
+`client.suspend()` first.
 
-Call `Client::suspend` before handing the terminal to another program, such as an
-editor, and `Client::resume` afterwards. The session ends when the client is
-dropped. Suspending and dropping read the terminal's last messages, for up to a
-second, so that they don't reach the next program. Do both while nothing else
-reads the terminal's input.
+Suspending and dropping wait for the terminal's last messages. That's usually
+instant, but can take up to a second. Make sure nothing else is reading input
+during that time.
 
 ## Testing a program
 
