@@ -1,13 +1,11 @@
 #![doc = include_str!("../README.md")]
 // Nothing here logs what a tree says (§12.4).
 
-#[cfg(not(unix))]
-compile_error!("osc508 needs Unix");
-
 mod client;
 mod element;
 mod inband;
 mod tree;
+mod tty;
 
 pub use client::Client;
 pub use element::{ActionName, Checked, CustomAction, Element, Live, Role, Selection};

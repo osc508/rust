@@ -1,13 +1,20 @@
 # osc508 for Rust
 
 The program side of [OSC 508](https://osc508.github.io), the Semantic Tree
-Protocol, for Rust TUIs on Unix. It follows draft 0.3.12 of
+Protocol, for Rust TUIs. It follows draft 0.3.12 of
 [the specification](https://osc508.github.io/spec/).
 
 A program describes its interface as a tree of controls after each frame. The
 library gives them stable ids, sends only what changed, answers the terminal's
 requests for a whole tree, and passes back the actions that screen readers and
 agents ask for. It doesn't know about any TUI framework.
+
+```sh
+cargo add osc508
+```
+
+The protocol is a draft, so expect breaking changes in 0.x releases. On Windows
+the crate builds but never finds a terminal, so programs carry on without it.
 
 ```rust,no_run
 use osc508::{ActionName, Client, Element, Role, Terminal, Tree};
@@ -41,10 +48,11 @@ for action in client.drain_actions() {
 ## Hearing the terminal
 
 Everything travels in-band, as escape sequences on the terminal itself. The
-program's input parser has to pass on the sequences it doesn't know, as the OSC
-508 crossterm patch does with its `unknown-sequences` feature. `Terminal::ask`
-asks whether the terminal supports the protocol, and every such sequence goes to
-`Client::hear`:
+program's input parser has to pass on the sequences it doesn't know, as the
+[OSC 508 crossterm patch](https://github.com/osc508/crossterm/tree/osc508) does
+with its `unknown-sequences` feature. `Terminal::ask`
+asks whether the terminal supports the protocol, and every such sequence goes
+to `Client::hear`:
 
 ```rust,ignore
 // In the event loop:
@@ -74,3 +82,9 @@ actions. The terminal still sends `CSI ?` sequences of its own at any time, so
 the program's input parser has to skip those that it doesn't know. crossterm
 0.29 doesn't: it swallows every key until the next `c` or `u`, so programs on it
 can't use the protocol.
+
+## Tests
+
+```sh
+cargo test
+```

@@ -1,17 +1,23 @@
 [package]
 name = "osc508"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "The program side of OSC 508, the Semantic Tree Protocol, for TUIs"
 license = "MIT"
-publish = false
+repository = "https://github.com/osc508/rust"
+homepage = "https://osc508.github.io"
+keywords = ["accessibility", "terminal", "tui", "a11y", "screen-reader"]
+categories = ["accessibility", "command-line-interface"]
+exclude = ["/.github"]
 
 [dependencies]
 base64 = "0.22.1"
-rustix = { version = "1.1.2", features = ["process", "termios"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.2", features = ["termios"] }
 
 [lints.rust]
 missing_docs = "warn"

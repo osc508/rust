@@ -3,12 +3,11 @@
 //! A program whose framework passes on the sequences it doesn't know hands them
 //! to `Client::hear`, the answer to the support query among them (see
 //! [`Terminal::ask`]). For others, [`probe`] reads that answer from the tty
-//! before the framework starts reading, and after that this only writes, until the session ends and the terminal's last messages are
-//! read and dropped (§6.6).
+//! before the framework starts reading, and after that this only writes, until
+//! the session ends and the terminal's last messages are read and dropped (§6.6).
 
-use crate::{ActionData, ActionName, Capabilities, Event};
+use crate::{ActionData, ActionName, Capabilities, Event, tty};
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
-use rustix::termios::{OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -74,37 +73,24 @@ pub struct Probe {
 }
 
 /// Asks the terminal whether it supports the protocol. Call this before
-/// anything else reads the terminal's input.
+/// anything else reads the terminal's input. It never finds one on systems other
+/// than Unix.
 #[must_use]
 pub fn probe() -> Probe {
     ask().unwrap_or_default()
 }
 
 fn ask() -> io::Result<Probe> {
-    let tty = File::options().read(true).write(true).open("/dev/tty")?;
+    let tty = tty::open()?;
     let mut reader = tty.try_clone()?;
     let mut input = Vec::new();
-    let read = raw(&tty, || read_answer(&mut reader, &mut input))?;
+    let read = tty::raw(&tty, || read_answer(&mut reader, &mut input))?;
     let answer = Answer::find(&input);
     read?;
     Ok(Probe {
         terminal: answer.supported.then(|| Terminal::new(tty)),
         unread: answer.rest,
     })
-}
-
-/// Runs `read` with the tty raw, so that the terminal's answers aren't echoed
-/// and reads return within a tenth of a second whether or not there's input.
-fn raw<T>(tty: &File, read: impl FnOnce() -> T) -> io::Result<T> {
-    let original = tcgetattr(tty)?;
-    let mut raw = original.clone();
-    raw.make_raw();
-    raw.special_codes[SpecialCodeIndex::VMIN] = 0;
-    raw.special_codes[SpecialCodeIndex::VTIME] = 1;
-    tcsetattr(tty, OptionalActions::Now, &raw)?;
-    let result = read();
-    tcsetattr(tty, OptionalActions::Now, &original)?;
-    Ok(result)
 }
 
 /// Asks the questions, and reads until the second has been answered.
@@ -264,11 +250,11 @@ impl Terminal<File> {
     /// the answer. The program has to pass every sequence its framework reads
     /// from the terminal to `Client::hear`, which takes the answer and starts
     /// the session. Call this once the terminal is in raw mode, or else the
-    /// answer shows up on the screen. `None` without a terminal.
+    /// answer shows up on the screen. `None` without a terminal, and always on
+    /// systems other than Unix.
     #[must_use]
     pub fn ask() -> Option<Self> {
-        let tty = File::options().read(true).write(true).open("/dev/tty");
-        tty.ok().map(Self::asking)
+        tty::open().ok().map(Self::asking)
     }
 
     /// Ends the session, then reads what the terminal sent until it answers a
@@ -285,7 +271,7 @@ impl Terminal<File> {
             self.write(DISABLE);
             return;
         };
-        let drained = raw(&tty, || {
+        let drained = tty::raw(&tty, || {
             let mut output = DISABLE.to_vec();
             output.extend_from_slice(FENCE);
             if self.write(&output) {

@@ -148,9 +148,9 @@ impl Client {
     }
 
     /// Handles one of the terminal's messages, if `sequence` is one: a whole
-    /// `CSI ? 508 ; … y`, `CSI ? 2508 ; … $ y` or OSC 508 sequence that the program's framework read
-    /// from the terminal, such as crossterm's `Event::Sequence`. Returns
-    /// whether it was. Only programs whose terminal came from
+    /// `CSI ? 508 ; … y`, `CSI ? 2508 ; … $ y` or OSC 508 sequence that the
+    /// program's framework read from the terminal, such as crossterm's
+    /// `Event::Sequence`. Returns whether it was. Only programs whose terminal came from
     /// [`Terminal::ask`] or was given [`Terminal::listen`] receive these.
     ///
     /// [`Terminal::ask`]: crate::Terminal::ask
