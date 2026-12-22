@@ -61,6 +61,8 @@ pub struct ActionData {
 /// Something from the terminal (§5).
 #[derive(Debug)]
 enum Event {
+    /// Whether it supports the protocol (§6.1).
+    Supported(bool),
     /// What it can take.
     Capabilities(Capabilities),
     /// It wants a full tree, and then updates. `true` if it's because it

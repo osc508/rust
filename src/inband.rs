@@ -1,9 +1,9 @@
 //! The in-band transport (§3): escape sequences on the terminal itself.
 //!
-//! The terminal's answer to the support query is read from the tty before the
-//! program's framework starts reading. After that this only writes, unless the
-//! program passes on what its framework reads (see [`Terminal::listen`] and
-//! `Client::hear`), until the session ends and the terminal's last messages are
+//! A program whose framework passes on the sequences it doesn't know hands them
+//! to `Client::hear`, the answer to the support query among them (see
+//! [`Terminal::ask`]). For others, [`probe`] reads that answer from the tty
+//! before the framework starts reading, and after that this only writes, until the session ends and the terminal's last messages are
 //! read and dropped (§6.6).
 
 use crate::{ActionData, ActionName, Capabilities, Event};
@@ -18,6 +18,9 @@ use std::{
 /// Asks whether the terminal supports the protocol, then asks something every
 /// terminal answers, so that no answer to the first means no (§6.1).
 const QUERY: &[u8] = b"\x1b[?2508$p\x1b[c";
+/// Asks whether the terminal supports the protocol, for a program that hears
+/// the answer whenever it comes.
+const ASK: &[u8] = b"\x1b[?2508$p";
 /// Starts a session. Actions can't be heard, so they aren't asked for.
 const ENABLE: &[u8] = b"\x1b[?2508h";
 /// Asks for numeric and text actions, after [`ENABLE`] (§6.2).
@@ -34,11 +37,24 @@ const CHUNK: usize = 4096;
 /// How long to wait for a terminal that answers neither question.
 const TIMEOUT: Duration = Duration::from_millis(500);
 
+/// Whether a terminal supports the protocol.
+#[derive(Debug, PartialEq, Eq)]
+enum Support {
+    /// It has yet to answer [`ASK`].
+    Asked,
+    /// It said so.
+    Yes,
+    /// It said that it doesn't, or the program stopped waiting.
+    No,
+}
+
 /// A terminal that takes trees in-band.
 #[derive(Debug)]
 pub struct Terminal<W = File> {
     /// The tty.
     out: W,
+    /// Whether the terminal supports the protocol, as far as it has said.
+    support: Support,
     /// Whether the session has started.
     enabled: bool,
     /// The last chunked message's group (§3.3).
@@ -149,6 +165,7 @@ impl<W: Write> Terminal<W> {
     pub(crate) fn new(out: W) -> Self {
         Self {
             out,
+            support: Support::Yes,
             enabled: false,
             group: 0,
             listening: false,
@@ -164,6 +181,29 @@ impl<W: Write> Terminal<W> {
     pub fn listen(mut self) -> Self {
         self.listening = true;
         self
+    }
+
+    /// Asks whether the terminal supports the protocol, for `Client::hear` to
+    /// take the answer.
+    pub(crate) fn asking(out: W) -> Self {
+        let mut terminal = Self {
+            support: Support::Asked,
+            ..Self::new(out).listen()
+        };
+        terminal.write(ASK);
+        terminal
+    }
+
+    /// Takes the answer to [`ASK`], if it was asked.
+    pub(crate) fn answered(&mut self, supported: bool) {
+        if self.support == Support::Asked {
+            self.support = if supported { Support::Yes } else { Support::No };
+        }
+    }
+
+    /// Whether the terminal has said that it supports the protocol.
+    pub(crate) fn supported(&self) -> bool {
+        self.support == Support::Yes
     }
 
     /// Whether the program passes on what the terminal sends.
@@ -220,14 +260,27 @@ impl<W: Write> Terminal<W> {
 }
 
 impl Terminal<File> {
+    /// Asks the terminal whether it supports the protocol, without waiting for
+    /// the answer. The program has to pass every sequence its framework reads
+    /// from the terminal to `Client::hear`, which takes the answer and starts
+    /// the session. Call this once the terminal is in raw mode, or else the
+    /// answer shows up on the screen. `None` without a terminal.
+    #[must_use]
+    pub fn ask() -> Option<Self> {
+        let tty = File::options().read(true).write(true).open("/dev/tty");
+        tty.ok().map(Self::asking)
+    }
+
     /// Ends the session, then reads what the terminal sent until it answers a
     /// fence, so that nothing it sent for the session reaches whatever reads
     /// the tty next (§6.6). Gives up after [`DRAIN_TIMEOUT`].
     pub(crate) fn drain(&mut self) {
-        if !self.enabled {
+        // An answer that hasn't come yet mustn't reach the next reader either.
+        if !self.enabled && self.support != Support::Asked {
             return;
         }
         self.enabled = false;
+        self.answered(false);
         let Ok(tty) = self.out.try_clone() else {
             self.write(DISABLE);
             return;
@@ -270,6 +323,12 @@ fn read_until_fenced(tty: &mut impl Read, timeout: Duration) -> bool {
 /// including kinds from later revisions and chunked text actions, which this
 /// doesn't put together yet.
 pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
+    if let Some(status) = sequence
+        .strip_prefix(b"\x1b[?2508;")
+        .and_then(|body| body.strip_suffix(b"$y"))
+    {
+        return Some(Event::Supported(matches!(status, b"1" | b"2")));
+    }
     if let Some(body) = sequence
         .strip_prefix(b"\x1b[?508;")
         .and_then(|body| body.strip_suffix(b"y"))
@@ -490,7 +549,7 @@ mod tests {
         // Later kinds, unknown codes, other sequences and chunks are left alone.
         assert_eq!(heard(b"\x1b[?508;9y"), None);
         assert_eq!(heard(b"\x1b[?508;4;0;6;99y"), None);
-        assert_eq!(heard(b"\x1b[?2508;1$y"), None);
+        assert_eq!(heard(b"\x1b[?2026;1$y"), None);
         assert_eq!(
             heard(b"\x1b]508;t=action:node=2:do=set_value:i=1:n=0:m=1;eyJ9\x1b\\"),
             None

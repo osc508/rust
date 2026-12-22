@@ -58,8 +58,10 @@ struct State {
 }
 
 impl Client {
-    /// Starts a session with `terminal`, the one [`probe`] found. Without one,
-    /// the client sends nothing, so a program can publish trees either way.
+    /// Starts a session with `terminal`, the one [`Terminal::ask`] asked or
+    /// [`probe`] found. Without one, or until it says that it supports the
+    /// protocol, the client sends nothing, so a program can publish trees
+    /// either way.
     ///
     /// [`probe`]: crate::probe
     #[must_use]
@@ -146,11 +148,12 @@ impl Client {
     }
 
     /// Handles one of the terminal's messages, if `sequence` is one: a whole
-    /// `CSI ? 508 ; … y` or OSC 508 sequence that the program's framework read
+    /// `CSI ? 508 ; … y`, `CSI ? 2508 ; … $ y` or OSC 508 sequence that the program's framework read
     /// from the terminal, such as crossterm's `Event::Sequence`. Returns
-    /// whether it was. Only programs whose terminal was given
-    /// [`Terminal::listen`] receive these.
+    /// whether it was. Only programs whose terminal came from
+    /// [`Terminal::ask`] or was given [`Terminal::listen`] receive these.
     ///
+    /// [`Terminal::ask`]: crate::Terminal::ask
     /// [`Terminal::listen`]: crate::Terminal::listen
     #[allow(clippy::must_use_candidate)] // a program may pass on everything
     pub fn hear(&self, sequence: &[u8]) -> bool {
@@ -198,6 +201,13 @@ impl State {
     /// program has something to do.
     fn event(&mut self, event: Event) -> Option<Waker> {
         match event {
+            Event::Supported(supported) => {
+                if let Some(terminal) = &mut self.terminal {
+                    terminal.answered(supported);
+                }
+                // An error has already been reported to the program.
+                let _ = self.send();
+            }
             Event::Capabilities(limits) => self.limits = Some(limits),
             Event::Demand(resync) if self.listening() && !self.suspended => {
                 // Only a terminal that turned an incremental update down counts
@@ -248,7 +258,7 @@ impl State {
         let Some(terminal) = &self.terminal else {
             return Ok(());
         };
-        if self.suspended {
+        if self.suspended || !terminal.supported() {
             return Ok(());
         }
         // One that can't be heard gets every tree. One that can gets the first,
@@ -386,6 +396,26 @@ mod tests {
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].key, "option 1");
         assert_eq!(actions[0].name, ActionName::Click);
+    }
+
+    #[test]
+    fn starts_once_the_terminal_says_that_it_supports_the_protocol() {
+        for (answer, supported) in [
+            ("\x1b[?2508;2$y", true),
+            ("\x1b[?2508;0$y", false),
+            ("\x1b[?2508;4$y", false),
+        ] {
+            let (tty, _) = Tty::new("asking", true);
+            let terminal = Terminal::asking(std::fs::File::create(&tty.0).unwrap());
+            let client = Client::new("test", Some(terminal));
+            client.publish(list(&["a"])).unwrap();
+            assert_eq!(tty.read(), "\x1b[?2508$p");
+            assert!(client.hear(answer.as_bytes()));
+            assert_eq!(tty.read().contains("t=update:f=1"), supported, "{answer}");
+            // Only the first answer counts: nothing else was asked.
+            client.hear(b"\x1b[?2508;2$y");
+            assert_eq!(tty.read().contains("t=update:f=1"), supported, "{answer}");
+        }
     }
 
     #[test]
