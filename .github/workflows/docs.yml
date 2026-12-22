@@ -1,0 +1,35 @@
+# Publishes the API documentation to https://osc508.github.io/rust/ for each release.
+# The repository's Pages source has to be GitHub Actions, and its github-pages
+# environment has to let v* tags deploy.
+name: Docs
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: pages
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: docs/build.sh
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/doc
+      - id: deploy
+        uses: actions/deploy-pages@v5

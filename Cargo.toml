@@ -7,9 +7,10 @@ description = "The program side of OSC 508, the Semantic Tree Protocol, for TUIs
 license = "MIT"
 repository = "https://github.com/osc508/rust"
 homepage = "https://osc508.github.io"
+documentation = "https://osc508.github.io/rust/"
 keywords = ["accessibility", "terminal", "tui", "a11y", "screen-reader"]
 categories = ["accessibility", "command-line-interface"]
-exclude = ["/.github"]
+exclude = ["/.github", "/docs"]
 
 [dependencies]
 base64 = "0.22.1"

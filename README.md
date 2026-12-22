@@ -50,9 +50,8 @@ for action in client.drain_actions() {
 Everything travels in-band, as escape sequences on the terminal itself. The
 program's input parser has to pass on the sequences it doesn't know, as the
 [OSC 508 crossterm patch](https://github.com/osc508/crossterm/tree/osc508) does
-with its `unknown-sequences` feature. `Terminal::ask`
-asks whether the terminal supports the protocol, and every such sequence goes
-to `Client::hear`:
+with its `unknown-sequences` feature. `Terminal::ask` asks whether the terminal
+supports the protocol, and every such sequence goes to `Client::hear`:
 
 ```rust,ignore
 // In the event loop:
@@ -83,8 +82,10 @@ the program's input parser has to skip those that it doesn't know. crossterm
 0.29 doesn't: it swallows every key until the next `c` or `u`, so programs on it
 can't use the protocol.
 
-## Tests
+## Suspending and exiting
 
-```sh
-cargo test
-```
+Call `Client::suspend` before handing the terminal to another program, such as an
+editor, and `Client::resume` afterwards. The session ends when the client is
+dropped. Suspending and dropping read the terminal's last messages, for up to a
+second, so that they don't reach the next program. Do both while nothing else
+reads the terminal's input.
