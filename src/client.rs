@@ -270,13 +270,21 @@ impl Client {
     /// as "Copied to clipboard" (§4). Where it is on screen, use a
     /// [`Status`](crate::Role::Status) element. It does nothing if no one wants
     /// trees.
-    pub fn announce(&self, text: &str, priority: Priority) {
+    ///
+    /// # Errors
+    ///
+    /// If the terminal can't be written to.
+    pub fn announce(&self, text: &str, priority: Priority) -> Result<(), Error> {
         let mut state = self.state();
-        if state.wanted() {
-            let text = clean(text, MAX_TEXT, false);
-            let payload = serde_json::json!({ "text": text, "priority": priority });
-            state.send("t=announce", &payload.to_string());
+        if !state.wanted() {
+            return Ok(());
         }
+        let text = clean(text, MAX_TEXT, false);
+        let payload = serde_json::json!({ "text": text, "priority": priority });
+        if !state.send("t=announce", &payload.to_string()) {
+            return Err(Error::Write);
+        }
+        Ok(())
     }
 
     /// Takes the actions that have arrived.
@@ -690,17 +698,28 @@ mod tests {
     }
 
     #[test]
+    fn says_when_the_terminal_cant_be_written_to() {
+        let (tty, _) = Tty::new("read-only");
+        let file = File::open(&tty.0).unwrap();
+        let client = Client::asking("test", Some(tty::fake(file)));
+        client.feed(b"\x1b[?2508;2$y");
+        client.feed(DEMAND);
+        assert_eq!(client.publish(&list(&["a"])), Err(Error::Write));
+        assert_eq!(client.announce("a", Priority::Polite), Err(Error::Write));
+    }
+
+    #[test]
     fn announces_and_suspends() {
         let (tty, client) = Tty::demanding("suspend");
         client.publish(&list(&["a"])).unwrap();
-        client.announce("Copied", Priority::Polite);
+        client.announce("Copied", Priority::Polite).unwrap();
         assert!(tty.read().contains("\x1b]508;t=announce;"));
         client.suspend(); // not a tty, so it can only disable
         assert!(tty.read().ends_with("\x1b[?2508l"));
         let before = tty.read().len();
         client.feed(DEMAND);
         client.publish(&list(&["b"])).unwrap();
-        client.announce("Copied", Priority::Assertive);
+        client.announce("Copied", Priority::Assertive).unwrap();
         assert_eq!(tty.read().len(), before);
         client.resume();
         assert_eq!(&tty.read()[before..], ENABLED);
