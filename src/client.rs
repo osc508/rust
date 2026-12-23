@@ -117,6 +117,8 @@ struct State {
     ids: Ids,
     /// The tree the terminal has, or `None` if it needs a full one.
     sent: Option<Compiled>,
+    /// Whether the terminal may have a tree, even if it needs a full one.
+    shown: bool,
     /// The last update's sequence number.
     seq: u64,
     /// The last message's group (§3.3).
@@ -252,6 +254,18 @@ impl Client {
         self.state().publish(tree)
     }
 
+    /// Says that there's no tree right now, such as on a screen the program
+    /// can't describe yet (§4). Consumers go back to the terminal's text, and the
+    /// session goes on, so publish a tree again when there is one. It does
+    /// nothing if the terminal has no tree, or if no one wants trees.
+    ///
+    /// # Errors
+    ///
+    /// If the terminal can't be written to.
+    pub fn clear(&self) -> Result<(), Error> {
+        self.state().clear()
+    }
+
     /// Asks for something to be said that isn't on screen as an element, such
     /// as "Copied to clipboard" (§4). Where it is on screen, use a
     /// [`Status`](crate::Role::Status) element. It does nothing if no one wants
@@ -322,6 +336,7 @@ impl State {
             limits: Capabilities::MINIMUM,
             ids: Ids::default(),
             sent: None,
+            shown: false,
             seq: 0,
             group: 0,
             incremental: false,
@@ -421,7 +436,21 @@ impl State {
         }
         self.seq = seq;
         self.sent = Some(next);
+        self.shown = true;
         self.incremental = !full;
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), Error> {
+        if !self.wanted() || !self.shown {
+            return Ok(());
+        }
+        if !self.write(wire::CLEAR) {
+            return Err(Error::Write);
+        }
+        self.sent = None;
+        self.shown = false;
+        self.incremental = false;
         Ok(())
     }
 
@@ -477,6 +506,7 @@ impl State {
         self.demanded = false;
         self.limits = Capabilities::MINIMUM;
         self.sent = None;
+        self.shown = false;
         self.incremental = false;
         self.resyncs = 0;
     }
@@ -631,6 +661,32 @@ mod tests {
         client.publish(&list(&["c", "x"])).unwrap();
         client.publish(&list(&["d", "x"])).unwrap();
         assert_eq!(tty.read().matches("t=update;").count(), 2);
+    }
+
+    #[test]
+    fn clears_the_tree_until_the_next_one() {
+        let cleared = "\x1b]508;t=clear\x1b\\";
+        let (tty, client) = Tty::demanding("clear");
+        client.clear().unwrap(); // there's no tree yet
+        assert!(!tty.read().contains(cleared));
+        client.publish(&list(&["a", "x"])).unwrap();
+        client.publish(&list(&["b", "x"])).unwrap();
+        client.feed(DEMAND); // the terminal still has the old one
+        client.clear().unwrap();
+        client.clear().unwrap();
+        assert!(client.wanted());
+        assert!(tty.read().ends_with(cleared));
+        assert_eq!(tty.read().matches(cleared).count(), 1);
+        client.publish(&list(&["b", "x"])).unwrap();
+        assert_eq!(tty.read().matches("t=update:f=1;").count(), 2);
+        // No one wants trees, and then the session is over.
+        client.feed(b"\x1b[?508;3y");
+        client.clear().unwrap();
+        client.suspend();
+        client.resume();
+        client.feed(DEMAND);
+        client.clear().unwrap();
+        assert_eq!(tty.read().matches(cleared).count(), 1);
     }
 
     #[test]

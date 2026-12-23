@@ -18,6 +18,8 @@ pub(crate) const QUERY: &[u8] = b"\x1b[?2508$p";
 pub(crate) const FENCE: &[u8] = b"\x1b[c";
 /// Starts a session.
 pub(crate) const ENABLE: &[u8] = b"\x1b[?2508h";
+/// Says that there's no tree right now (§4).
+pub(crate) const CLEAR: &[u8] = b"\x1b]508;t=clear\x1b\\";
 /// Asks for numeric and text actions, after [`ENABLE`] (§6.2).
 pub(crate) const ACTIONS: &[u8] = b"\x1b[?2509h\x1b[?2510h";
 /// Ends a session.
