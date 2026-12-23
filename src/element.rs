@@ -142,13 +142,14 @@ pub struct Selection {
 /// An action of the program's own (§9.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CustomAction {
-    /// From 1 to 65535. One that's 0 isn't sent.
+    /// From 1 to 65535. An action with 0 isn't sent.
     pub id: u16,
     /// What users are told it does.
     pub label: String,
 }
 
-/// One control, and what's inside it (§7.3).
+/// One control, and what's inside it (§7.3). Empty text isn't sent, except for
+/// `value`, and neither are counts of 0.
 #[derive(Clone, Debug, Default, Serialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Element {
@@ -249,10 +250,10 @@ pub struct Element {
     /// How many columns a table has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cols: Option<usize>,
-    /// The row that a cell is in.
+    /// The row that a cell is in, from 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row: Option<usize>,
-    /// The column that a cell is in.
+    /// The column that a cell is in, from 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub col: Option<usize>,
     /// How changes to it are announced.

@@ -2,7 +2,10 @@
 
 use crate::element::{ActionName, Element, Role, Selection};
 use serde::Serialize;
-use std::{collections::HashMap, fmt};
+use std::{
+    collections::HashMap,
+    fmt::{self, Write as _},
+};
 
 /// Limits that hold whatever the terminal advertises (§13).
 const MAX_DEPTH: usize = 64;
@@ -57,12 +60,18 @@ fn has_lines(element: &Element) -> bool {
     element.multiline || matches!(element.role, Role::Document | Role::Code | Role::Log)
 }
 
-/// Makes an element's text fit the limits (§13) and the rules on it (§12.1).
-/// Leaves its children out.
-fn cleaned(element: &Element) -> Element {
-    let text = |text: &Option<String>| text.as_ref().map(|text| clean(text, MAX_TEXT, false));
+/// An element as it's sent, with text that fits the limits (§13) and the rules
+/// on it (§12.1). Leaves its children and relationships out.
+pub(crate) fn cleaned(element: &Element) -> Element {
+    let text = |text: &Option<String>| {
+        let text = text.as_ref().filter(|text| !text.is_empty());
+        text.map(|text| clean(text, MAX_TEXT, false))
+    };
+    let count = |number: Option<usize>| number.filter(|number| *number > 0);
     // JSON has no others.
     let finite = |number: Option<f64>| number.filter(|number| number.is_finite());
+    let mut actions = element.actions.clone();
+    actions.retain(|action| *action != ActionName::Custom); // listed by id (§9.2)
     let mut custom_actions = element.custom_actions.clone();
     custom_actions.retain(|action| action.id != 0); // from 1 (§9.2)
     custom_actions.truncate(MAX_CUSTOM_ACTIONS);
@@ -92,7 +101,7 @@ fn cleaned(element: &Element) -> Element {
         lang: text(&element.lang),
         value,
         selection,
-        actions: element.actions.clone(),
+        actions,
         custom_actions,
         labelled_by: Vec::new(),
         described_by: Vec::new(),
@@ -102,8 +111,20 @@ fn cleaned(element: &Element) -> Element {
         min: finite(element.min),
         max: finite(element.max),
         step: finite(element.step),
+        pos: count(element.pos),
+        size: count(element.size),
+        level: count(element.level),
+        rows: count(element.rows),
+        cols: count(element.cols),
         ..*element
     }
+}
+
+/// A region that terminals take (§8.6). One without rows is no region, and a
+/// cursor outside it is on the last row.
+fn bounded(region: Region) -> Option<Region> {
+    let cursor = region.cursor.filter(|cursor| *cursor < region.rows);
+    (region.rows > 0).then_some(Region { cursor, ..region })
 }
 
 /// Replaces each control character with a space, and cuts the text to size
@@ -208,7 +229,7 @@ impl Ids {
     /// Drops ids that have been gone a while, so scrolling through a long
     /// history doesn't keep every row of it.
     fn forget(&mut self, current: &Compiled) {
-        if self.ids.len() > 4096 + 4 * current.nodes.len() {
+        if self.ids.len() >= 4096 + 4 * current.nodes.len() {
             self.ids.retain(|_, id| current.nodes.contains_key(id));
         }
     }
@@ -337,7 +358,8 @@ impl Compiled {
             focus: placed.get(&tree.focus).copied().unwrap_or(root),
             nodes: HashMap::new(),
             order: Vec::new(),
-            region: serde_json::to_string(&tree.region).map_err(|_| Error::Json)?,
+            region: serde_json::to_string(&tree.region.and_then(bounded))
+                .map_err(|_| Error::Json)?,
             presentation: serde_json::to_string(&tree.presentation).map_err(|_| Error::Json)?,
         };
 
@@ -411,32 +433,27 @@ impl Compiled {
             .filter(|id| old.nodes.get(id).map(|n| &n.json) != Some(&self.nodes[id].json))
             .map(|id| &*self.nodes[id].json)
             .collect();
-        let region = self.region != old.region;
-        let presentation = self.presentation != old.presentation;
-        if nodes.is_empty()
-            && self.root == old.root
-            && self.focus == old.focus
-            && !region
-            && !presentation
-        {
+        let mut json = format!(r#"{{"seq":{seq}"#);
+        let unchanged = json.len();
+        if self.root != old.root {
+            let _ = write!(json, r#","root":{}"#, self.root);
+        }
+        if self.focus != old.focus {
+            let _ = write!(json, r#","focus":{}"#, self.focus);
+        }
+        if self.presentation != old.presentation {
+            let _ = write!(json, r#","presentation":{}"#, self.presentation);
+        }
+        if self.region != old.region {
+            let _ = write!(json, r#","region":{}"#, self.region);
+        }
+        if !nodes.is_empty() {
+            let _ = write!(json, r#","nodes":[{}]"#, nodes.join(","));
+        }
+        if json.len() == unchanged {
             return None;
         }
-        let presentation = if presentation {
-            format!(r#""presentation":{},"#, self.presentation)
-        } else {
-            String::new()
-        };
-        let region = if region {
-            format!(r#""region":{},"#, self.region)
-        } else {
-            String::new()
-        };
-        let json = format!(
-            r#"{{"seq":{seq},"root":{},"focus":{},{presentation}{region}"nodes":[{}]}}"#,
-            self.root,
-            self.focus,
-            nodes.join(",")
-        );
+        json.push('}');
         Some((json, nodes.len() == self.order.len()))
     }
 
@@ -511,7 +528,7 @@ pub(crate) mod tests {
             two.since(&one, 2).unwrap(),
             (
                 concat!(
-                    r#"{"seq":2,"root":1,"focus":2,"nodes":["#,
+                    r#"{"seq":2,"nodes":["#,
                     r#"{"id":3,"role":"option","label":"B","actions":["click"]}]}"#
                 )
                 .into(),
@@ -547,7 +564,7 @@ pub(crate) mod tests {
         let inline = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         assert_eq!(
             inline.since(&two, 3).unwrap().0,
-            r#"{"seq":3,"root":1,"focus":2,"region":{"rows":5,"cursor":0},"nodes":[]}"#
+            r#"{"seq":3,"region":{"rows":5,"cursor":0}}"#
         );
         tree.region = Some(Region {
             rows: 5,
@@ -701,7 +718,30 @@ pub(crate) mod tests {
         };
         let replaced = Compiled::new(&plain, &mut Ids::default(), 2000, true).unwrap();
         let (update, _) = replaced.since(&compiled, 2).unwrap();
-        assert!(update.contains(r#""presentation":"replace","#));
+        assert!(update.contains(r#""presentation":"replace""#));
+    }
+
+    /// Scrolling through a long history doesn't keep every row of it.
+    #[test]
+    fn forgets_ids_that_are_gone() {
+        let mut ids = Ids::default();
+        for row in 0..5000 {
+            let tree = Tree {
+                root: Element::new(format!("row {row}")),
+                ..Tree::default()
+            };
+            Compiled::new(&tree, &mut ids, 2000, true).unwrap();
+        }
+        assert!(ids.ids.len() < 4200);
+        assert_eq!(ids.last, 5000);
+    }
+
+    #[test]
+    fn refuses_an_element_with_too_many_children() {
+        let mut tree = Tree::default();
+        tree.root.children = vec![Element::default(); MAX_CHILDREN + 1];
+        let compiled = Compiled::new(&tree, &mut Ids::default(), 10_000, true);
+        assert_eq!(compiled.map(|_| ()), Err(Error::TooManyChildren));
     }
 
     #[test]

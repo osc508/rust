@@ -2,12 +2,12 @@
 
 use crate::{
     element::{Checked, Element},
-    tree::Tree,
+    tree::{Tree, cleaned},
 };
 use serde::Serialize;
 
-/// Writes a tree out for a test to compare, one element to a line, without a
-/// terminal (§11.5):
+/// Writes a tree out as it would be sent, for a test to compare, one element to
+/// a line, without a terminal (§11.5):
 ///
 /// ```text
 /// group "Files"
@@ -23,20 +23,17 @@ pub fn format(tree: &Tree) -> String {
     lines.join("\n")
 }
 
-fn write(element: &Element, focus: &str, depth: usize, lines: &mut Vec<String>) {
+fn write(original: &Element, focus: &str, depth: usize, lines: &mut Vec<String>) {
+    let element = &cleaned(original);
     let mut parts = vec![name(&element.role)];
     let mut text = |prefix: &str, text: Option<&str>| {
         parts.extend(text.map(|text| prefix.to_owned() + &json(&text)));
     };
-    text("", element.label.as_deref().filter(|text| !text.is_empty()));
-    let value = element.value.as_deref();
-    text(
-        "value=",
-        value.map(|value| if element.protected { "" } else { value }),
-    );
-    let placeholder = element.placeholder.as_deref();
-    text("placeholder=", placeholder.filter(|text| !text.is_empty()));
-    if let Some(description) = element.description.as_ref().filter(|text| !text.is_empty()) {
+    text("", element.label.as_deref());
+    let secret = original.value.as_ref().filter(|_| element.protected);
+    text("value=", element.value.as_deref().or(secret.map(|_| "")));
+    text("placeholder=", element.placeholder.as_deref());
+    if let Some(description) = &element.description {
         parts.push(format!("({description})"));
     }
     if element.selected == Some(true) {
@@ -67,6 +64,7 @@ fn write(element: &Element, focus: &str, depth: usize, lines: &mut Vec<String>) 
         }
     }
     parts.extend(element.level.map(|level| format!("level={level}")));
+    parts.extend(element.num.map(|num| format!("num={num}")));
     if let Some(pos) = element.pos {
         let size = element.size.map_or("?".into(), |size| size.to_string());
         parts.push(format!("{pos}/{size}"));
@@ -82,7 +80,7 @@ fn write(element: &Element, focus: &str, depth: usize, lines: &mut Vec<String>) 
         parts.push("*".into());
     }
     lines.push("  ".repeat(depth) + &parts.join(" "));
-    for child in &element.children {
+    for child in &original.children {
         write(child, focus, depth + 1, lines);
     }
 }

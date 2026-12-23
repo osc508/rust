@@ -136,6 +136,10 @@ impl Client {
     /// session. Call this once the terminal is in raw mode, or else the answer
     /// shows up on the screen.
     ///
+    /// The terminal is told that the program takes text actions, which arrive as
+    /// OSC sequences (§9.3), so the program's input parser has to pass those to
+    /// [`Client::feed`] and not read them as typing.
+    ///
     /// Without a terminal, and always on systems other than Unix and Windows, the
     /// client does nothing.
     #[must_use]
@@ -146,6 +150,9 @@ impl Client {
     fn asking(name: &str, tty: Option<Tty>) -> Self {
         let mut state = State::new(name, tty, Support::Asked);
         state.hears = true;
+        // Without a fence after it (§6.1), because crossterm keeps the answers to
+        // those to itself, and could take this one for the answer to its own. So
+        // a terminal that ignores the query never says no.
         state.write(wire::QUERY);
         Self::from(state)
     }
@@ -218,7 +225,7 @@ impl Client {
     }
 
     /// Whether the terminal supports the protocol, or `None` if it hasn't
-    /// answered yet.
+    /// answered yet. Some terminals that don't support it never answer.
     #[must_use]
     pub fn supported(&self) -> Option<bool> {
         match self.state().support {
@@ -611,6 +618,19 @@ mod tests {
         client.publish(&list(&["a", "4"])).unwrap();
         client.publish(&list(&["a", "5"])).unwrap();
         assert_eq!(tty.read().matches(":f=1;").count(), before + 2);
+    }
+
+    #[test]
+    fn counts_a_repeated_demand_for_one_update_once() {
+        let (tty, client) = Tty::demanding("repeated");
+        client.publish(&list(&["a", "x"])).unwrap();
+        client.publish(&list(&["b", "x"])).unwrap();
+        for _ in 0..4 {
+            client.feed(b"\x1b[?508;2;1y");
+        }
+        client.publish(&list(&["c", "x"])).unwrap();
+        client.publish(&list(&["d", "x"])).unwrap();
+        assert_eq!(tty.read().matches("t=update;").count(), 2);
     }
 
     #[test]

@@ -3,6 +3,8 @@
 
 mod client;
 mod element;
+#[cfg(test)]
+mod examples;
 mod format;
 mod tree;
 mod tty;

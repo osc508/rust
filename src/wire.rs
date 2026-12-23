@@ -226,9 +226,8 @@ impl Answer {
 }
 
 /// One of the terminal's messages (§5, §9.3): `CSI ? 508 ; … y`, or an OSC 508
-/// text action. `None` for anything else,
-/// including kinds from later revisions and chunked text actions, which this
-/// doesn't put together yet.
+/// text action. `None` for anything else, including kinds from later revisions.
+/// A text action has to come in one piece, as every known terminal sends it.
 pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
     if let Some(status) = sequence
         .strip_prefix(b"\x1b[?2508;")
@@ -253,15 +252,17 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
             .collect::<Option<_>>()?;
         return match numbers.as_slice() {
             // Never less than every terminal has to take.
-            [1, _version, chunk, message, nodes, ..] => Some(Event::Capabilities(Capabilities {
-                chunk: Capabilities::MINIMUM
-                    .chunk
-                    .max((*chunk as usize).saturating_mul(1024)),
-                message: Capabilities::MINIMUM
-                    .message
-                    .max((*message as usize).saturating_mul(1024)),
-                nodes: Capabilities::MINIMUM.nodes.max(*nodes as usize),
-            })),
+            [1, _version, chunk, message, nodes, _flags, ..] => {
+                Some(Event::Capabilities(Capabilities {
+                    chunk: Capabilities::MINIMUM
+                        .chunk
+                        .max((*chunk as usize).saturating_mul(1024)),
+                    message: Capabilities::MINIMUM
+                        .message
+                        .max((*message as usize).saturating_mul(1024)),
+                    nodes: Capabilities::MINIMUM.nodes.max(*nodes as usize),
+                }))
+            }
             [2] => Some(Event::Demand(false)),
             [2, reason, ..] => Some(Event::Demand(*reason == 1)),
             [3, ..] => Some(Event::Idle),
@@ -285,18 +286,21 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
         .or_else(|| body.strip_suffix(b"\x07"))?;
     let body = std::str::from_utf8(body).ok()?;
     let (parameters, payload) = body.split_once(';')?;
-    let (mut kind, mut node, mut name, mut chunked) = (None, None, None, false);
+    let (mut kind, mut node, mut name) = (None, None, None);
+    // Whether this is the first chunk and the last, and so all of them (§3.3).
+    let (mut first, mut last) = (true, true);
     for parameter in parameters.split(':') {
         // One without a value is skipped, like one with an unknown key.
         match parameter.split_once('=').unwrap_or_default() {
             ("t", value) => kind = Some(value),
             ("node", value) => node = value.parse().ok().filter(|id| *id != 0),
             ("do", value) => name = serde_json::from_value(value.into()).ok(),
-            ("i" | "n" | "m", _) => chunked = true,
+            ("n", index) => first = index == "0",
+            ("m", more) => last = more != "1",
             _ => {}
         }
     }
-    if kind != Some("action") || chunked {
+    if kind != Some("action") || !first || !last {
         return None;
     }
     let payload = base64::engine::general_purpose::STANDARD_NO_PAD
@@ -309,8 +313,8 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
         ActionName::SetValue => action.num = Some(data.num?),
         ActionName::SetSelection => {
             action.selection = Some(Selection {
-                anchor: data.anchor?,
-                focus: data.focus?,
+                anchor: offset(data.anchor?)?,
+                focus: offset(data.focus?)?,
             });
         }
         _ => return None,
@@ -327,8 +331,15 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
 struct ActionData {
     value: Option<String>,
     num: Option<f64>,
-    anchor: Option<usize>,
-    focus: Option<usize>,
+    anchor: Option<f64>,
+    focus: Option<f64>,
+}
+
+/// A whole number from 0, however it's written: 2.0 is one, and 1.5 isn't (§8.6).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked
+fn offset(number: f64) -> Option<usize> {
+    let whole = number.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&number);
+    whole.then_some(number as usize)
 }
 
 /// The action a numeric code stands for (§9.1).

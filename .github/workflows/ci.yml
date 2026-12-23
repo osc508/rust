@@ -33,3 +33,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: curl -fsSL https://raw.githubusercontent.com/osc508/spec/main/tests/replies.json | diff - tests/replies.json
+      - run: curl -fsSL https://raw.githubusercontent.com/osc508/spec/main/tests/trees.json | diff - tests/trees.json
