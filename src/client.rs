@@ -3,14 +3,13 @@
 use crate::{
     element::{ActionName, Selection},
     tree::{Compiled, Error, Ids, MAX_TEXT, Tree, clean},
-    tty,
+    tty::{self, Tty},
     wire::{self, Answer, Capabilities, Event, Scanner},
 };
 use serde::Serialize;
 use std::{
     collections::VecDeque,
     fmt,
-    fs::File,
     io::Write as _,
     mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -99,7 +98,7 @@ struct State {
     /// The program's display name.
     name: String,
     /// The terminal, if there is one.
-    tty: Option<File>,
+    tty: Option<Tty>,
     support: Support,
     /// Whether the program passes its input to [`Client::feed`]. If not, the
     /// terminal can't be heard asking for trees or sending actions (§6.3a).
@@ -137,14 +136,14 @@ impl Client {
     /// session. Call this once the terminal is in raw mode, or else the answer
     /// shows up on the screen.
     ///
-    /// Without a terminal, and always on systems other than Unix, the client
-    /// does nothing.
+    /// Without a terminal, and always on systems other than Unix and Windows, the
+    /// client does nothing.
     #[must_use]
     pub fn start(name: &str) -> Self {
         Self::asking(name, tty::open().ok())
     }
 
-    fn asking(name: &str, tty: Option<File>) -> Self {
+    fn asking(name: &str, tty: Option<Tty>) -> Self {
         let mut state = State::new(name, tty, Support::Asked);
         state.hears = true;
         state.write(wire::QUERY);
@@ -303,7 +302,7 @@ impl fmt::Debug for Client {
 }
 
 impl State {
-    fn new(name: &str, tty: Option<File>, support: Support) -> Self {
+    fn new(name: &str, tty: Option<Tty>, support: Support) -> Self {
         Self {
             name: name.into(),
             support: if tty.is_some() { support } else { Support::No },
@@ -481,6 +480,7 @@ mod tests {
     use super::*;
     use crate::tree::tests::list;
     use std::{
+        fs::File,
         path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},
     };
@@ -502,7 +502,7 @@ mod tests {
         /// With a client that hears the terminal, which wants trees.
         fn demanding(name: &str) -> (Self, Client) {
             let (tty, file) = Self::new(name);
-            let client = Client::asking("test", Some(file));
+            let client = Client::asking("test", Some(tty::fake(file)));
             client.feed(b"\x1b[?2508;2$y");
             client.feed(DEMAND);
             (tty, client)
@@ -527,7 +527,7 @@ mod tests {
             ("\x1b[?2508;4$y", false),
         ] {
             let (tty, file) = Tty::new("asking");
-            let client = Client::asking("test", Some(file));
+            let client = Client::asking("test", Some(tty::fake(file)));
             assert_eq!(client.supported(), None);
             client.feed(DEMAND); // too soon to be for this session
             client.publish(&list(&["a"])).unwrap();
@@ -577,7 +577,7 @@ mod tests {
     #[test]
     fn sends_whole_trees_to_a_terminal_it_cant_hear() {
         let (tty, file) = Tty::new("deaf");
-        let client = Client::from(State::new("test", Some(file), Support::Yes));
+        let client = Client::from(State::new("test", Some(tty::fake(file)), Support::Yes));
         assert!(client.wanted());
         assert_eq!(tty.read(), "");
         client.publish(&list(&["a", "x"])).unwrap();
