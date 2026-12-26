@@ -2,6 +2,13 @@
 
 The protocol is a draft, so expect breaking changes in 0.x releases.
 
+## [0.2.0](https://github.com/osc508/rust/releases/tag/v0.2.0) - 2026-12-26
+
+- **Breaking:** an element's `bounds` are a `Bounds` with `col`, `row`, `cols` and `rows`, instead of an array. Change `[2, 0, 10, 1]` to `Bounds { col: 2, row: 0, cols: 10, rows: 1 }`.
+- **Breaking:** `Error::DuplicateKey` and `Error::Json` are gone. Nothing returned them.
+
+It follows [draft 0.3.19 of the spec](https://osc508.github.io/spec/).
+
 ## [0.1.2](https://github.com/osc508/rust/releases/tag/v0.1.2) - 2026-12-23
 
 - It works on Windows. Before, it never found a terminal there, so programs sent nothing.
