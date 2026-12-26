@@ -2,7 +2,7 @@
 
 use crate::{
     element::{Checked, Element},
-    tree::{Tree, cleaned},
+    tree::{Tree, cleaned, json},
 };
 use serde::Serialize;
 
@@ -83,11 +83,6 @@ fn write(original: &Element, focus: &str, depth: usize, lines: &mut Vec<String>)
     for child in &original.children {
         write(child, focus, depth + 1, lines);
     }
-}
-
-/// Text in quotes, with what's in it escaped.
-fn json(value: &impl Serialize) -> String {
-    serde_json::to_string(value).unwrap_or_default()
 }
 
 /// A role's or an action's name in the protocol.

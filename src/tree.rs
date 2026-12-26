@@ -120,6 +120,13 @@ pub(crate) fn cleaned(element: &Element) -> Element {
     }
 }
 
+/// A value as JSON.
+pub(crate) fn json(value: &impl Serialize) -> String {
+    // It only fails for maps with odd keys and for impls that fail themselves,
+    // and nothing in a tree is either.
+    serde_json::to_string(value).expect("a tree can be written as JSON")
+}
+
 /// A region that terminals take (§8.6). One without rows is no region, and a
 /// cursor outside it is on the last row.
 fn bounded(region: Region) -> Option<Region> {
@@ -161,16 +168,8 @@ pub enum Error {
     TooManyNodes,
     /// An element has too many children.
     TooManyChildren,
-    /// Two elements have the same key.
-    #[deprecated(
-        since = "0.1.1",
-        note = "a second element with the same key is named after its place instead"
-    )]
-    DuplicateKey,
     /// The update is larger than the terminal takes.
     TooLarge,
-    /// It can't be written as JSON.
-    Json,
     /// The terminal can't be written to.
     Write,
 }
@@ -181,10 +180,7 @@ impl fmt::Display for Error {
             Self::TooDeep => "the tree is more than 64 levels deep",
             Self::TooManyNodes => "the tree has more nodes than the terminal takes",
             Self::TooManyChildren => "an element has more than 2000 children",
-            #[allow(deprecated)]
-            Self::DuplicateKey => "two elements have the same key",
             Self::TooLarge => "the update is larger than the terminal takes",
-            Self::Json => "the tree can't be written as JSON",
             Self::Write => "the terminal can't be written to",
         })
     }
@@ -361,9 +357,8 @@ impl Compiled {
             focus: placed.get(&tree.focus).copied().unwrap_or(root),
             nodes: HashMap::new(),
             order: Vec::new(),
-            region: serde_json::to_string(&tree.region.and_then(bounded))
-                .map_err(|_| Error::Json)?,
-            presentation: serde_json::to_string(&tree.presentation).map_err(|_| Error::Json)?,
+            region: json(&tree.region.and_then(bounded)),
+            presentation: json(&tree.presentation),
         };
 
         // Keys of elements that aren't in the tree are left out.
@@ -399,7 +394,7 @@ impl Compiled {
                 active,
             };
             let node = Node {
-                json: serde_json::to_string(&wire).map_err(|_| Error::Json)?,
+                json: json(&wire),
                 key,
                 actions: element.actions,
                 custom_actions: element.custom_actions.iter().map(|a| a.id).collect(),
@@ -413,17 +408,17 @@ impl Compiled {
     }
 
     /// The payload of an update that stands on its own.
-    pub(crate) fn full(&self, name: &str, seq: u64) -> Result<String, Error> {
-        let name = serde_json::to_string(&clean(name, MAX_TEXT, false)).map_err(|_| Error::Json)?;
+    pub(crate) fn full(&self, name: &str, seq: u64) -> String {
+        let name = json(&clean(name, MAX_TEXT, false));
         let nodes: Vec<&str> = self.order.iter().map(|id| &*self.nodes[id].json).collect();
-        Ok(format!(
+        format!(
             r#"{{"seq":{seq},"full":true,"root":{},"focus":{},"name":{name},"presentation":{},"region":{},"nodes":[{}]}}"#,
             self.root,
             self.focus,
             self.presentation,
             self.region,
             nodes.join(",")
-        ))
+        )
     }
 
     /// The payload of an update from an earlier tree to this one, and whether
@@ -490,7 +485,7 @@ pub(crate) fn typed(text: &str, lines: bool) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::element::CustomAction;
+    use crate::element::{Bounds, CustomAction};
 
     /// A list of options named after their places, the first of them focused.
     pub(crate) fn list(labels: &[&str]) -> Tree {
@@ -517,7 +512,7 @@ pub(crate) mod tests {
         let mut ids = Ids::default();
         let one = Compiled::new(&list(&["a", "b", "c"]), &mut ids, 2000, true).unwrap();
         assert_eq!(
-            one.full("t", 1).unwrap(),
+            one.full("t", 1),
             concat!(
                 r#"{"seq":1,"full":true,"root":1,"focus":2,"name":"t","presentation":"replace","region":null,"nodes":["#,
                 r#"{"id":1,"children":[2,3,4],"role":"listbox"},"#,
@@ -548,14 +543,23 @@ pub(crate) mod tests {
     fn sends_bounds_and_their_changes() {
         let mut ids = Ids::default();
         let mut tree = list(&["a"]);
-        tree.root.children[0].bounds = Some([2, 0, 10, 1]);
+        tree.root.children[0].bounds = Some(Bounds {
+            col: 2,
+            row: 0,
+            cols: 10,
+            rows: 1,
+        });
         let one = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         assert!(
             one.full("t", 1)
-                .unwrap()
                 .contains(r#""label":"a","actions":["click"],"bounds":[2,0,10,1]}"#)
         );
-        tree.root.children[0].bounds = Some([2, 1, 10, 1]);
+        tree.root.children[0].bounds = Some(Bounds {
+            col: 2,
+            row: 1,
+            cols: 10,
+            rows: 1,
+        });
         let two = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         let (update, _) = two.since(&one, 2).unwrap();
         assert!(update.contains(r#""bounds":[2,1,10,1]"#) && !update.contains("region"));
@@ -577,7 +581,6 @@ pub(crate) mod tests {
         assert!(
             cursor_at_end
                 .full("t", 4)
-                .unwrap()
                 .contains(r#""region":{"rows":5},"#)
         );
     }
@@ -585,7 +588,7 @@ pub(crate) mod tests {
     #[test]
     fn offers_no_actions_when_none_can_be_delivered() {
         let compiled = Compiled::new(&list(&["a"]), &mut Ids::default(), 2000, false).unwrap();
-        assert!(!compiled.full("test", 1).unwrap().contains("actions"));
+        assert!(!compiled.full("test", 1).contains("actions"));
         assert!(compiled.accepts(2, ActionName::Click, None).is_none());
     }
 
@@ -669,7 +672,7 @@ pub(crate) mod tests {
         tree.root.min = Some(0.5);
         tree.root.max = Some(f64::INFINITY);
         let compiled = Compiled::new(&tree, &mut Ids::default(), 2000, true).unwrap();
-        let json = compiled.full("t", 1).unwrap();
+        let json = compiled.full("t", 1);
         assert!(json.contains(r#""min":0.5"#));
         assert!(!json.contains(r#""num""#) && !json.contains(r#""max""#));
     }
@@ -708,7 +711,7 @@ pub(crate) mod tests {
             },
         ];
         let compiled = Compiled::new(&tree, &mut Ids::default(), 2000, true).unwrap();
-        let json = compiled.full("t", 1).unwrap();
+        let json = compiled.full("t", 1);
         assert!(json.contains(r#""presentation":"supplement""#));
         assert!(json.contains(r#""labelled_by":[3],"active":2"#));
         assert!(json.contains(r#""lang":"sv","#));

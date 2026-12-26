@@ -11,6 +11,6 @@ mod tty;
 mod wire;
 
 pub use client::{Action, Client, Priority};
-pub use element::{ActionName, Checked, CustomAction, Element, Live, Role, Selection};
+pub use element::{ActionName, Bounds, Checked, CustomAction, Element, Live, Role, Selection};
 pub use format::format;
 pub use tree::{Error, Presentation, Region, Tree};

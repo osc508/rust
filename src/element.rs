@@ -139,6 +139,24 @@ pub struct Selection {
     pub focus: usize,
 }
 
+/// A rectangle of cells, relative to the program's region: the whole screen for
+/// a fullscreen program (§7.5). Terminals use it to show what a screen reader is
+/// reading, so give it to the focused element and to those that take actions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Bounds {
+    pub col: u16,
+    pub row: u16,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Serialize for Bounds {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        [self.col, self.row, self.cols, self.rows].serialize(serializer)
+    }
+}
+
 /// An action of the program's own (§9.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CustomAction {
@@ -259,12 +277,9 @@ pub struct Element {
     /// How changes to it are announced.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live: Option<Live>,
-    /// Where it is on screen: `[col, row, cols, rows]` in cells, from the
-    /// program's top-left cell (§7.5). Terminals use it to show what a screen
-    /// reader is reading, so send it for the focused element and for elements
-    /// that take actions.
+    /// Where it is on screen.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub bounds: Option<[u16; 4]>,
+    pub bounds: Option<Bounds>,
     /// The caret or selection in its value.
     #[serde(rename = "sel", skip_serializing_if = "Option::is_none")]
     pub selection: Option<Selection>,

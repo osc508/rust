@@ -434,7 +434,7 @@ impl State {
             Some((json, false)) if self.hears && self.resyncs < RESYNCS_BEFORE_FULL => {
                 (json, false)
             }
-            _ => (next.full(&self.name, seq)?, true),
+            _ => (next.full(&self.name, seq), true),
         };
         if json.len() > self.limits.message {
             return Err(Error::TooLarge);

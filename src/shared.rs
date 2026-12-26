@@ -2,7 +2,7 @@
 //! for a tree.
 
 use crate::{
-    element::{Checked, CustomAction, Element, Live, Role, Selection},
+    element::{Bounds, Checked, CustomAction, Element, Live, Role, Selection},
     tree::{Compiled, Ids, Presentation, Region, Tree},
     wire::{Event, Scanner, parse},
 };
@@ -84,7 +84,7 @@ fn follows_the_shared_trees() {
         assert_eq!(crate::format(&tree), example["format"], "{name}");
         let mut ids = Ids::default();
         let sent = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
-        let update = sent.full("t", 1).unwrap();
+        let update = sent.full("t", 1);
         assert_eq!(parsed(&update), floats(&example["update"]), "{name}");
         if example.get("then").is_some() {
             let next = Compiled::new(&self::tree(&example["then"]), &mut ids, 2000, true);
@@ -261,7 +261,13 @@ fn element(json: &Value) -> Element {
         },
         bounds: json["bounds"].as_array().map(|bounds| {
             let bounds: Vec<u16> = bounds.iter().filter_map(small).collect();
-            bounds.try_into().unwrap()
+            let [col, row, cols, rows] = bounds.try_into().unwrap();
+            Bounds {
+                col,
+                row,
+                cols,
+                rows,
+            }
         }),
         selection: json["sel"].is_object().then(|| Selection {
             anchor: count(&json["sel"]["anchor"]).unwrap(),
