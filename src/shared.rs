@@ -1,14 +1,82 @@
-//! The spec's shared examples of trees and what's sent for them. The file is a
-//! copy of <https://github.com/osc508/spec/blob/main/tests/trees.json>.
+//! The spec's shared examples: what a terminal sends, and what a program sends
+//! for a tree.
 
 use crate::{
     element::{Checked, CustomAction, Element, Live, Role, Selection},
     tree::{Compiled, Ids, Presentation, Region, Tree},
+    wire::{Event, Scanner, parse},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
+/// The spec's shared examples of what a terminal sends. The file is a copy
+/// of <https://github.com/osc508/spec/blob/main/tests/replies.json>.
 #[test]
-fn follows_the_shared_examples() {
+fn follows_the_shared_replies() {
+    let examples: Vec<Value> = serde_json::from_str(include_str!("../tests/replies.json")).unwrap();
+    let mut wrong = Vec::new();
+    for example in &examples {
+        let lines = example["node"]["multiline"] == true;
+        let mut scanner = Scanner::default();
+        let mut found = Vec::new();
+        for read in example["reads"].as_array().unwrap() {
+            let (sequences, _) = scanner.scan(read.as_str().unwrap().as_bytes());
+            found.extend(sequences.iter().filter_map(|sequence| parse(sequence)));
+        }
+        let found: Vec<Value> = found
+            .into_iter()
+            .map(|event| match event {
+                Event::Supported(supported) => json!({"supported": supported}),
+                Event::Capabilities(limits) => json!({
+                    "kind": "capabilities",
+                    "chunk": limits.chunk,
+                    "message": limits.message,
+                    "nodes": limits.nodes,
+                }),
+                Event::Demand(resync) => json!({"kind": "demand", "reason": u8::from(resync)}),
+                Event::Idle => json!({"kind": "idle"}),
+                Event::Action { node, action } => {
+                    let mut found = json!({"kind": "action", "node": node, "action": action.name});
+                    if let Some(id) = action.custom_id {
+                        found["custom_id"] = id.into();
+                    }
+                    if let Some(value) = action.value {
+                        found["value"] = crate::tree::typed(&value, lines).into();
+                    }
+                    if let Some(num) = action.num {
+                        found["num"] = num.into();
+                    }
+                    if let Some(selection) = action.selection {
+                        found["anchor"] = selection.anchor.into();
+                        found["focus"] = selection.focus.into();
+                    }
+                    found
+                }
+            })
+            .collect();
+        // Every number as a float, so that 42 and 42.0 are the same.
+        let same = |value: &Value| {
+            let mut value = value.clone();
+            for message in value.as_array_mut().unwrap() {
+                for field in message.as_object_mut().unwrap().values_mut() {
+                    if let Some(number) = field.as_f64() {
+                        *field = number.into();
+                    }
+                }
+            }
+            value
+        };
+        let found = Value::from(found);
+        if same(&found) != same(&example["expect"]) {
+            wrong.push(format!("{}: {found}", example["name"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The spec's shared examples of trees and what's sent for them. The file is a
+/// copy of <https://github.com/osc508/spec/blob/main/tests/trees.json>.
+#[test]
+fn follows_the_shared_trees() {
     let examples: Vec<Value> = serde_json::from_str(include_str!("../tests/trees.json")).unwrap();
     for example in &examples {
         let name = &example["name"];

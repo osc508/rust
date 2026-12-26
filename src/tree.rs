@@ -162,7 +162,10 @@ pub enum Error {
     /// An element has too many children.
     TooManyChildren,
     /// Two elements have the same key.
-    #[deprecated = "a second element with the same key is named after its place instead"]
+    #[deprecated(
+        since = "0.1.1",
+        note = "a second element with the same key is named after its place instead"
+    )]
     DuplicateKey,
     /// The update is larger than the terminal takes.
     TooLarge,

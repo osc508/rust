@@ -3,9 +3,9 @@
 
 mod client;
 mod element;
-#[cfg(test)]
-mod examples;
 mod format;
+#[cfg(test)]
+mod shared;
 mod tree;
 mod tty;
 mod wire;
