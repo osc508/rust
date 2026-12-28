@@ -234,7 +234,7 @@ pub struct Element {
     pub invalid: bool,
     /// Whether it holds a secret. Its value is never sent.
     #[serde(skip_serializing_if = "is_false")]
-    pub protected: bool,
+    pub secret: bool,
     /// Whether its value can have more than one line.
     #[serde(skip_serializing_if = "is_false")]
     pub multiline: bool,
@@ -284,7 +284,7 @@ pub struct Element {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Bounds>,
     /// The caret or selection in its value.
-    #[serde(rename = "sel", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<Selection>,
     /// The keys of the elements that name it.
     #[serde(skip)]

@@ -30,7 +30,7 @@ fn write(original: &Element, focus: &str, depth: usize, lines: &mut Vec<String>)
         parts.extend(text.map(|text| prefix.to_owned() + &json(&text)));
     };
     text("", element.label.as_deref());
-    let secret = original.value.as_ref().filter(|_| element.protected);
+    let secret = original.value.as_ref().filter(|_| element.secret);
     text("value=", element.value.as_deref().or(secret.map(|_| "")));
     text("placeholder=", element.placeholder.as_deref());
     if let Some(description) = &element.description {
@@ -55,7 +55,7 @@ fn write(original: &Element, focus: &str, depth: usize, lines: &mut Vec<String>)
         ("disabled", element.disabled),
         ("required", element.required),
         ("invalid", element.invalid),
-        ("protected", element.protected),
+        ("secret", element.secret),
         ("multiselectable", element.multiselectable),
         ("readonly", element.readonly),
     ] {
@@ -108,9 +108,9 @@ mod tests {
             role: Role::Textbox,
             label: Some("Key".into()),
             value: Some("hunter2".into()),
-            protected: true,
+            secret: true,
             ..Element::default()
         };
-        assert_eq!(format(&tree), "textbox \"Key\" value=\"\" protected");
+        assert_eq!(format(&tree), "textbox \"Key\" value=\"\" secret");
     }
 }

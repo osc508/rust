@@ -150,7 +150,7 @@ fn element(json: &Value) -> Element {
         "disabled",
         "required",
         "invalid",
-        "protected",
+        "secret",
         "multiline",
         "multiselectable",
         "readonly",
@@ -169,8 +169,8 @@ fn element(json: &Value) -> Element {
         "labelled_by",
         "described_by",
         "controls",
-        "active",
-        "sel",
+        "active_descendant",
+        "selection",
         "bounds",
     ];
     for field in json.as_object().unwrap().keys() {
@@ -238,7 +238,7 @@ fn element(json: &Value) -> Element {
         disabled: flag("disabled"),
         required: flag("required"),
         invalid: flag("invalid"),
-        protected: flag("protected"),
+        secret: flag("secret"),
         multiline: flag("multiline"),
         multiselectable: flag("multiselectable"),
         readonly: flag("readonly"),
@@ -269,13 +269,13 @@ fn element(json: &Value) -> Element {
                 rows,
             }
         }),
-        selection: json["sel"].is_object().then(|| Selection {
-            anchor: count(&json["sel"]["anchor"]).unwrap(),
-            focus: count(&json["sel"]["focus"]).unwrap(),
+        selection: json["selection"].is_object().then(|| Selection {
+            anchor: count(&json["selection"]["anchor"]).unwrap(),
+            focus: count(&json["selection"]["focus"]).unwrap(),
         }),
         labelled_by: keys("labelled_by"),
         described_by: keys("described_by"),
         controls: keys("controls"),
-        active_descendant: text("active"),
+        active_descendant: text("active_descendant"),
     }
 }

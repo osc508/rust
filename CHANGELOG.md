@@ -2,6 +2,13 @@
 
 The protocol is a draft, so expect breaking changes in 0.x releases.
 
+## Unreleased
+
+- **Breaking:** `protected` on an element is now `secret`, and so is the field that's sent and the word `format` writes. A terminal that only knows `protected` presents the field as an ordinary one, but its value still isn't sent.
+- **Breaking:** the active descendant is sent as `active_descendant` instead of `active`, and the selection as `selection` instead of `sel`. Your code doesn't change, but a terminal that only knows the old names ignores the new ones.
+
+It follows draft 0.3.22 of the spec.
+
 ## [0.2.0](https://github.com/osc508/rust/releases/tag/v0.2.0) - 2026-12-26
 
 - **Breaking:** an element's `bounds` are a `Bounds` with `col`, `row`, `cols` and `rows`, instead of an array. Change `[2, 0, 10, 1]` to `Bounds { col: 2, row: 0, cols: 10, rows: 1 }`.

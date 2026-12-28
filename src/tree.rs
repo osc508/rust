@@ -81,13 +81,13 @@ pub(crate) fn cleaned(element: &Element) -> Element {
     let value = element
         .value
         .as_ref()
-        .filter(|_| !element.protected) // never sent (§12.3)
+        .filter(|_| !element.secret) // never sent (§12.3)
         .map(|value| clean(value, MAX_VALUE, has_lines(element)));
     // Offsets are in code points, and can't go past the end (§7.8).
     let length = value.as_deref().map_or(0, |value| value.chars().count());
     let selection = element
         .selection
-        .filter(|_| !element.protected)
+        .filter(|_| !element.secret)
         .map(|selection| Selection {
             anchor: selection.anchor.min(length),
             focus: selection.focus.min(length),
@@ -203,7 +203,7 @@ struct Wire<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     controls: Vec<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    active: Option<u32>,
+    active_descendant: Option<u32>,
 }
 
 /// Gives elements node ids, which stay the same for as long as their keys do.
@@ -377,8 +377,8 @@ impl Compiled {
             let labelled_by = related(&original.labelled_by);
             let described_by = related(&original.described_by);
             let controls = related(&original.controls);
-            let active = original.active_descendant.as_ref();
-            let active = active.and_then(|key| placed.get(key).copied());
+            let active_descendant = original.active_descendant.as_ref();
+            let active_descendant = active_descendant.and_then(|key| placed.get(key).copied());
             let mut element = cleaned(original);
             if !actions {
                 element.actions.clear();
@@ -391,7 +391,7 @@ impl Compiled {
                 labelled_by,
                 described_by,
                 controls,
-                active,
+                active_descendant,
             };
             let node = Node {
                 json: json(&wire),
@@ -713,10 +713,10 @@ pub(crate) mod tests {
         let compiled = Compiled::new(&tree, &mut Ids::default(), 2000, true).unwrap();
         let json = compiled.full("t", 1);
         assert!(json.contains(r#""presentation":"supplement""#));
-        assert!(json.contains(r#""labelled_by":[3],"active":2"#));
+        assert!(json.contains(r#""labelled_by":[3],"active_descendant":2"#));
         assert!(json.contains(r#""lang":"sv","#));
         assert!(json.contains(r#""invalid":true"#));
-        assert!(json.contains(r#""sel":{"anchor":1,"focus":3}"#));
+        assert!(json.contains(r#""selection":{"anchor":1,"focus":3}"#));
         assert!(json.contains(r#""custom_actions":[{"id":1,"label":"One"}]"#));
         let plain = Tree {
             presentation: Presentation::Replace,
@@ -758,7 +758,7 @@ pub(crate) mod tests {
         let secret = Element {
             role: Role::Textbox,
             value: Some("hunter2".into()),
-            protected: true,
+            secret: true,
             ..Element::new("password")
         };
         assert_eq!(cleaned(&secret).value, None);
