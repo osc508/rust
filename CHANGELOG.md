@@ -6,6 +6,9 @@ The protocol is a draft, so expect breaking changes in 0.x releases.
 
 - **Breaking:** `protected` on an element is now `secret`, and so is the field that's sent and the word `format` writes. A terminal that only knows `protected` presents the field as an ordinary one, but its value still isn't sent.
 - **Breaking:** the active descendant is sent as `active_descendant` instead of `active`, and the selection as `selection` instead of `sel`. Your code doesn't change, but a terminal that only knows the old names ignores the new ones.
+- **Breaking:** `Element::new` takes the role as well as the key, so an element can't go without one by mistake. Change `Element { role: Role::Button, ..Element::new("ok") }` to `Element { ..Element::new(Role::Button, "ok") }`. `Element` no longer has a `Default`, but `Tree` still does.
+- **Breaking:** an action's value is part of what it is. `action.name` is now `action.kind`, an `ActionKind`, and `action.value`, `num`, `selection` and `custom_id` are gone. Match on `ActionKind::SetValue(text)`, `SetNumber(number)`, `SetSelection(selection)` or `Custom(id)` instead.
+- **Breaking:** `ActionName::Custom` is gone. In an element's `actions` it did nothing. List custom actions in `custom_actions`, as before.
 
 It follows draft 0.3.22 of the spec.
 

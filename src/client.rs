@@ -35,31 +35,70 @@ pub struct Action {
     /// The key of the element to act on.
     pub key: String,
     /// What to do to it. Only what the element listed arrives here.
-    pub name: ActionName,
-    /// The id of the custom action, for [`ActionName::Custom`].
-    pub custom_id: Option<u16>,
-    /// The new value, for [`ActionName::SetValue`] on an element with text. It
-    /// has no control characters, except for line breaks and tabs if the element
-    /// is multiline.
-    pub value: Option<String>,
-    /// The new value, for [`ActionName::SetValue`] on an element with a number.
-    pub num: Option<f64>,
-    /// The new caret or selection, for [`ActionName::SetSelection`].
-    pub selection: Option<Selection>,
+    pub kind: ActionKind,
 }
 
 impl Action {
-    /// An action with nothing but a name, for a program's own tests to fill in
-    /// the rest of.
-    pub fn new(key: impl Into<String>, name: ActionName) -> Self {
+    /// An action, for a program's own tests.
+    pub fn new(key: impl Into<String>, kind: ActionKind) -> Self {
         Self {
             key: key.into(),
-            name,
-            custom_id: None,
-            value: None,
-            num: None,
-            selection: None,
+            kind,
         }
+    }
+}
+
+/// What to do to an element, with what it takes to do it. An element lists the
+/// [`ActionName`] of each one it accepts.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(missing_docs)]
+#[non_exhaustive]
+pub enum ActionKind {
+    Click,
+    Focus,
+    Expand,
+    Collapse,
+    Increment,
+    Decrement,
+    ScrollIntoView,
+    ScrollUp,
+    ScrollDown,
+    ShowContextMenu,
+    Dismiss,
+    /// Replace the element's text, for [`ActionName::SetValue`]. The new text has
+    /// no control characters, except for line breaks and tabs if the element is
+    /// multiline.
+    SetValue(String),
+    /// Replace the element's number, for [`ActionName::SetValue`].
+    SetNumber(f64),
+    /// Move the caret or selection.
+    SetSelection(Selection),
+    /// Do one of the element's [`custom_actions`], by its id.
+    ///
+    /// [`custom_actions`]: crate::Element::custom_actions
+    Custom(u16),
+}
+
+impl ActionKind {
+    /// The name an element lists it by. `None` for custom actions, which are
+    /// listed by id (§9.2).
+    pub(crate) fn name(&self) -> Option<ActionName> {
+        Some(match self {
+            Self::Click => ActionName::Click,
+            Self::Focus => ActionName::Focus,
+            Self::Expand => ActionName::Expand,
+            Self::Collapse => ActionName::Collapse,
+            Self::Increment => ActionName::Increment,
+            Self::Decrement => ActionName::Decrement,
+            Self::ScrollIntoView => ActionName::ScrollIntoView,
+            Self::ScrollUp => ActionName::ScrollUp,
+            Self::ScrollDown => ActionName::ScrollDown,
+            Self::ShowContextMenu => ActionName::ShowContextMenu,
+            Self::Dismiss => ActionName::Dismiss,
+            Self::SetValue(_) | Self::SetNumber(_) => ActionName::SetValue,
+            Self::SetSelection(_) => ActionName::SetSelection,
+            Self::Custom(_) => return None,
+        })
     }
 }
 
@@ -381,11 +420,9 @@ impl State {
             }
             Event::Action { node, mut action } => {
                 let sent = self.sent.as_ref();
-                if let Some(key) =
-                    sent.and_then(|sent| sent.accepts(node, action.name, action.custom_id))
-                {
+                if let Some(key) = sent.and_then(|sent| sent.accepts(node, &action.kind)) {
                     key.clone_into(&mut action.key);
-                    if let (Some(sent), Some(value)) = (sent, &mut action.value) {
+                    if let (Some(sent), ActionKind::SetValue(value)) = (sent, &mut action.kind) {
                         *value = sent.typed(node, value);
                     }
                     self.actions.push_back(action);
@@ -744,7 +781,7 @@ mod tests {
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
         assert!(client.feed(b"\x1b[?508;4;0;3;1y"));
         assert_eq!(wakes.load(Ordering::Relaxed), 2);
-        let expected = Action::new("option 1", ActionName::Click);
+        let expected = Action::new("option 1", ActionKind::Click);
         assert_eq!(client.drain_actions(), [expected]);
 
         let mut tree = list(&["a"]);
@@ -752,7 +789,10 @@ mod tests {
         client.publish(&tree).unwrap();
         // {"value":"a\\nb"}
         client.feed(b"\x1b]508;t=action:node=1:do=set_value;eyJ2YWx1ZSI6ImFcbmIifQ\x1b\\");
-        assert_eq!(client.drain_actions()[0].value.as_deref(), Some("ab"));
+        assert_eq!(
+            client.drain_actions()[0].kind,
+            ActionKind::SetValue("ab".into())
+        );
     }
 
     /// The full trees in what was written.

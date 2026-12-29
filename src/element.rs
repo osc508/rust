@@ -68,7 +68,8 @@ pub enum Role {
     Tooltip,
 }
 
-/// Something that can be done to an element (§9.1).
+/// Something that can be done to an element (§9.1). The program's own actions
+/// are [`custom_actions`](Element::custom_actions) instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -85,15 +86,10 @@ pub enum ActionName {
     ScrollDown,
     ShowContextMenu,
     Dismiss,
-    /// Comes with a value or a number.
+    /// Arrives as [`ActionKind::SetValue`](crate::ActionKind::SetValue) or
+    /// [`ActionKind::SetNumber`](crate::ActionKind::SetNumber).
     SetValue,
-    /// Comes with the caret or selection to move to.
     SetSelection,
-    /// Comes with the id of one of the element's [`custom_actions`]. An
-    /// element doesn't list this among its other actions.
-    ///
-    /// [`custom_actions`]: Element::custom_actions
-    Custom,
 }
 
 /// Whether something is checked.
@@ -168,7 +164,7 @@ pub struct CustomAction {
 
 /// One control, and what's inside it (§7.3). Empty text isn't sent, except for
 /// `value`, and neither are counts of 0.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Element {
     /// Names the element, and has to be the same from one tree to the next for
@@ -307,11 +303,49 @@ fn is_false(flag: &bool) -> bool {
 }
 
 impl Element {
-    /// An element with nothing but a key, to fill in the rest of.
-    pub fn new(key: impl Into<String>) -> Self {
+    /// An element with nothing but a role and a key, to fill in the rest of.
+    pub fn new(role: Role, key: impl Into<String>) -> Self {
         Self {
             key: key.into(),
-            ..Self::default()
+            children: Vec::new(),
+            role,
+            label: None,
+            value: None,
+            description: None,
+            placeholder: None,
+            lang: None,
+            actions: Vec::new(),
+            custom_actions: Vec::new(),
+            selected: None,
+            checked: None,
+            pressed: None,
+            expanded: None,
+            busy: false,
+            disabled: false,
+            required: false,
+            invalid: false,
+            secret: false,
+            multiline: false,
+            multiselectable: false,
+            readonly: false,
+            num: None,
+            min: None,
+            max: None,
+            step: None,
+            pos: None,
+            size: None,
+            level: None,
+            rows: None,
+            cols: None,
+            row: None,
+            col: None,
+            live: None,
+            bounds: None,
+            selection: None,
+            labelled_by: Vec::new(),
+            described_by: Vec::new(),
+            controls: Vec::new(),
+            active_descendant: None,
         }
     }
 }

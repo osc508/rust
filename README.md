@@ -34,18 +34,16 @@ client.feed(input);
 // After each frame:
 if client.wanted() {
     let files = Element {
-        role: Role::Listbox,
         label: Some("Files".into()),
         children: vec![Element {
-            role: Role::Option,
             label: Some("main.rs, modified".into()),
             selected: Some(true),
             pos: Some(1),
             size: Some(1),
             actions: vec![ActionName::Click],
-            ..Element::new("file:main.rs")
+            ..Element::new(Role::Option, "file:main.rs")
         }],
-        ..Element::new("files")
+        ..Element::new(Role::Listbox, "files")
     };
     let tree = Tree { root: files, focus: "file:main.rs".into(), ..Tree::default() };
     if let Err(error) = client.publish(&tree) {
@@ -53,7 +51,7 @@ if client.wanted() {
     }
 }
 for action in client.drain_actions() {
-    println!("{:?} {}", action.name, action.key);
+    println!("{:?} {}", action.kind, action.key);
 }
 # fn log_error(_: osc508::Error) {}
 ```

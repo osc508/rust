@@ -1,8 +1,8 @@
 //! The protocol on the wire (§3): escape sequences on the terminal itself.
 
 use crate::{
-    client::Action,
-    element::{ActionName, Selection},
+    client::{Action, ActionKind},
+    element::Selection,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use serde::Deserialize;
@@ -269,11 +269,7 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
             [2, reason, ..] => Some(Event::Demand(*reason == 1)),
             [3, ..] => Some(Event::Idle),
             [4, high, low, code, rest @ ..] => {
-                let mut action = Action::new("", numeric_action(*code)?);
-                if action.name == ActionName::Custom {
-                    let id = u16::try_from(*rest.first()?).ok().filter(|id| *id != 0)?;
-                    action.custom_id = Some(id);
-                }
+                let action = Action::new("", numeric_action(*code, rest)?);
                 let (high, low) = (u16::try_from(*high).ok()?, u16::try_from(*low).ok()?);
                 let node = u32::from(high) << 16 | u32::from(low);
                 (node != 0).then_some(Event::Action { node, action })
@@ -296,7 +292,7 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
         match parameter.split_once('=').unwrap_or_default() {
             ("t", value) => kind = Some(value),
             ("node", value) => node = value.parse().ok().filter(|id| *id != 0),
-            ("do", value) => name = serde_json::from_value(value.into()).ok(),
+            ("do", value) => name = Some(value),
             ("n", index) => first = index == "0",
             ("m", more) => last = more != "1",
             _ => {}
@@ -307,21 +303,20 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
     }
     let payload = STANDARD_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
     let data: ActionData = serde_json::from_slice(&payload).ok()?;
-    let mut action = Action::new("", name?);
-    match action.name {
-        ActionName::SetValue if data.value.is_some() => action.value = data.value,
-        ActionName::SetValue => action.num = Some(data.num?),
-        ActionName::SetSelection => {
-            action.selection = Some(Selection {
-                anchor: offset(data.anchor?)?,
-                focus: offset(data.focus?)?,
-            });
-        }
+    let kind = match name? {
+        "set_value" => match data.value {
+            Some(value) => ActionKind::SetValue(value),
+            None => ActionKind::SetNumber(data.num?),
+        },
+        "set_selection" => ActionKind::SetSelection(Selection {
+            anchor: offset(data.anchor?)?,
+            focus: offset(data.focus?)?,
+        }),
         _ => return None,
-    }
+    };
     Some(Event::Action {
         node: node?,
-        action,
+        action: Action::new("", kind),
     })
 }
 
@@ -342,21 +337,21 @@ fn offset(number: f64) -> Option<usize> {
     whole.then_some(number as usize)
 }
 
-/// The action a numeric code stands for (§9.1).
-fn numeric_action(code: u32) -> Option<ActionName> {
+/// The action a numeric code stands for, with the parameters after it (§9.1).
+fn numeric_action(code: u32, rest: &[u32]) -> Option<ActionKind> {
     Some(match code {
-        1 => ActionName::Click,
-        2 => ActionName::Focus,
-        3 => ActionName::Expand,
-        4 => ActionName::Collapse,
-        5 => ActionName::Increment,
-        6 => ActionName::Decrement,
-        7 => ActionName::ScrollIntoView,
-        8 => ActionName::ScrollUp,
-        9 => ActionName::ScrollDown,
-        10 => ActionName::ShowContextMenu,
-        11 => ActionName::Dismiss,
-        12 => ActionName::Custom,
+        1 => ActionKind::Click,
+        2 => ActionKind::Focus,
+        3 => ActionKind::Expand,
+        4 => ActionKind::Collapse,
+        5 => ActionKind::Increment,
+        6 => ActionKind::Decrement,
+        7 => ActionKind::ScrollIntoView,
+        8 => ActionKind::ScrollUp,
+        9 => ActionKind::ScrollDown,
+        10 => ActionKind::ShowContextMenu,
+        11 => ActionKind::Dismiss,
+        12 => ActionKind::Custom(u16::try_from(*rest.first()?).ok().filter(|id| *id != 0)?),
         _ => return None,
     })
 }
@@ -417,10 +412,8 @@ mod tests {
 
     #[test]
     fn hears_the_terminal() {
-        let action = |node, name, id, value: Option<&str>| {
-            let mut action = Action::new("", name);
-            action.custom_id = id;
-            action.value = value.map(Into::into);
+        let action = |node, kind| {
+            let action = Action::new("", kind);
             Some(format!("{:?}", Event::Action { node, action }))
         };
         let heard = |sequence: &[u8]| parse(sequence).map(|event| format!("{event:?}"));
@@ -438,17 +431,14 @@ mod tests {
         assert_eq!(heard(b"\x1b[?508;2y"), Some("Demand(false)".into()));
         assert_eq!(heard(b"\x1b[?508;2;1y"), Some("Demand(true)".into()));
         assert_eq!(heard(b"\x1b[?508;3y"), Some("Idle".into()));
-        assert_eq!(
-            heard(b"\x1b[?508;4;0;6;1y"),
-            action(6, ActionName::Click, None, None)
-        );
+        assert_eq!(heard(b"\x1b[?508;4;0;6;1y"), action(6, ActionKind::Click));
         assert_eq!(
             heard(b"\x1b[?508;4;1;2;12;3y"),
-            action(65538, ActionName::Custom, Some(3), None)
+            action(65538, ActionKind::Custom(3))
         );
         assert_eq!(
             heard(b"\x1b]508;t=action:node=2:do=set_value;eyJ2YWx1ZSI6ImNhcmdvIHQifQ\x1b\\"),
-            action(2, ActionName::SetValue, None, Some("cargo t"))
+            action(2, ActionKind::SetValue("cargo t".into()))
         );
         // Later kinds, unknown codes, other sequences and chunks are left alone.
         assert_eq!(heard(b"\x1b[?508;9y"), None);

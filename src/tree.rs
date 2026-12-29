@@ -1,6 +1,9 @@
 //! The limits on a tree, and what changed between two of them (§7, §8).
 
-use crate::element::{ActionName, Element, Role, Selection};
+use crate::{
+    client::ActionKind,
+    element::{ActionName, Element, Role, Selection},
+};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -19,7 +22,7 @@ const MAX_VALUE: usize = 16 * 1024;
 const MAX_CUSTOM_ACTIONS: usize = 16;
 
 /// A program's whole interface, as it is on screen now.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Tree {
     /// The outermost element.
     pub root: Element,
@@ -31,6 +34,18 @@ pub struct Tree {
     pub region: Option<Region>,
     /// Whether the tree stands in for the terminal's text or adds to it.
     pub presentation: Presentation,
+}
+
+impl Default for Tree {
+    /// A fullscreen program's tree, with nothing in it.
+    fn default() -> Self {
+        Self {
+            root: Element::new(Role::Generic, ""),
+            focus: String::new(),
+            region: None,
+            presentation: Presentation::default(),
+        }
+    }
 }
 
 /// What a tree does to the terminal's own text (§11.3).
@@ -70,8 +85,6 @@ pub(crate) fn cleaned(element: &Element) -> Element {
     let count = |number: Option<usize>| number.filter(|number| *number > 0);
     // JSON has no others.
     let finite = |number: Option<f64>| number.filter(|number| number.is_finite());
-    let mut actions = element.actions.clone();
-    actions.retain(|action| *action != ActionName::Custom); // listed by id (§9.2)
     let mut custom_actions = element.custom_actions.clone();
     custom_actions.retain(|action| action.id != 0); // from 1 (§9.2)
     custom_actions.truncate(MAX_CUSTOM_ACTIONS);
@@ -101,7 +114,7 @@ pub(crate) fn cleaned(element: &Element) -> Element {
         lang: text(&element.lang),
         value,
         selection,
-        actions,
+        actions: element.actions.clone(),
         custom_actions,
         labelled_by: Vec::new(),
         described_by: Vec::new(),
@@ -457,12 +470,13 @@ impl Compiled {
 
     /// The key of the element with this id, if it listed the action. Terminals
     /// aren't meant to send others, so one that does is ignored.
-    pub(crate) fn accepts(&self, id: u32, action: ActionName, custom: Option<u16>) -> Option<&str> {
+    pub(crate) fn accepts(&self, id: u32, action: &ActionKind) -> Option<&str> {
         let node = self.nodes.get(&id)?;
-        let listed = if action == ActionName::Custom {
-            custom.is_some_and(|custom| node.custom_actions.contains(&custom))
-        } else {
-            node.actions.contains(&action)
+        let listed = match action {
+            ActionKind::Custom(id) => node.custom_actions.contains(id),
+            action => action
+                .name()
+                .is_some_and(|name| node.actions.contains(&name)),
         };
         listed.then_some(&*node.key)
     }
@@ -490,16 +504,14 @@ pub(crate) mod tests {
     /// A list of options named after their places, the first of them focused.
     pub(crate) fn list(labels: &[&str]) -> Tree {
         let options = labels.iter().enumerate().map(|(i, label)| Element {
-            role: Role::Option,
             label: Some((*label).into()),
             actions: vec![ActionName::Click],
-            ..Element::new(format!("option {i}"))
+            ..Element::new(Role::Option, format!("option {i}"))
         });
         Tree {
             root: Element {
-                role: Role::Listbox,
                 children: options.collect(),
-                ..Element::new("list")
+                ..Element::new(Role::Listbox, "list")
             },
             focus: "option 0".into(),
             region: None,
@@ -534,9 +546,9 @@ pub(crate) mod tests {
             )
         );
         assert_eq!(two.since(&two, 3), None);
-        assert_eq!(two.accepts(3, ActionName::Click, None), Some("option 1"));
-        assert_eq!(two.accepts(1, ActionName::Click, None), None);
-        assert_eq!(two.accepts(9, ActionName::Click, None), None);
+        assert_eq!(two.accepts(3, &ActionKind::Click), Some("option 1"));
+        assert_eq!(two.accepts(1, &ActionKind::Click), None);
+        assert_eq!(two.accepts(9, &ActionKind::Click), None);
     }
 
     #[test]
@@ -589,7 +601,7 @@ pub(crate) mod tests {
     fn offers_no_actions_when_none_can_be_delivered() {
         let compiled = Compiled::new(&list(&["a"]), &mut Ids::default(), 2000, false).unwrap();
         assert!(!compiled.full("test", 1).contains("actions"));
-        assert!(compiled.accepts(2, ActionName::Click, None).is_none());
+        assert!(compiled.accepts(2, &ActionKind::Click).is_none());
     }
 
     #[test]
@@ -600,10 +612,10 @@ pub(crate) mod tests {
             label: "Clear".into(),
         }];
         let compiled = Compiled::new(&tree, &mut Ids::default(), 2000, true).unwrap();
-        let accepts = |custom| compiled.accepts(1, ActionName::Custom, custom);
-        assert_eq!(accepts(Some(4)), Some("list"));
-        assert_eq!(accepts(Some(5)), None);
-        assert_eq!(accepts(None), None);
+        let accepts = |action| compiled.accepts(1, &action);
+        assert_eq!(accepts(ActionKind::Custom(4)), Some("list"));
+        assert_eq!(accepts(ActionKind::Custom(5)), None);
+        assert_eq!(accepts(ActionKind::Click), None);
     }
 
     #[test]
@@ -621,11 +633,11 @@ pub(crate) mod tests {
         assert_eq!(compile(&list(&["a", "b"])), Ok(()));
         assert_eq!(compile(&list(&["a", "b", "c"])), Err(Error::TooManyNodes));
 
-        let mut deep = Element::new("0");
+        let mut deep = Element::new(Role::Group, "0");
         for key in 1..65 {
             deep = Element {
                 children: vec![deep],
-                ..Element::new(key.to_string())
+                ..Element::new(Role::Group, key.to_string())
             };
         }
         let deep = Tree {
@@ -659,8 +671,8 @@ pub(crate) mod tests {
         let one = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         assert_eq!(one.nodes.len(), 4);
         assert_eq!(one.focus, 2);
-        assert_eq!(one.accepts(2, ActionName::Click, None), Some("option 0"));
-        assert_eq!(one.accepts(4, ActionName::Click, None), Some("list\0/2"));
+        assert_eq!(one.accepts(2, &ActionKind::Click), Some("option 0"));
+        assert_eq!(one.accepts(4, &ActionKind::Click), Some("list\0/2"));
         let two = Compiled::new(&tree, &mut ids, 2000, true).unwrap();
         assert_eq!(two.since(&one, 2), None);
     }
@@ -733,7 +745,7 @@ pub(crate) mod tests {
         let mut ids = Ids::default();
         for row in 0..5000 {
             let tree = Tree {
-                root: Element::new(format!("row {row}")),
+                root: Element::new(Role::Row, format!("row {row}")),
                 ..Tree::default()
             };
             Compiled::new(&tree, &mut ids, 2000, true).unwrap();
@@ -745,7 +757,7 @@ pub(crate) mod tests {
     #[test]
     fn refuses_an_element_with_too_many_children() {
         let mut tree = Tree::default();
-        tree.root.children = vec![Element::default(); MAX_CHILDREN + 1];
+        tree.root.children = vec![Element::new(Role::Generic, ""); MAX_CHILDREN + 1];
         let compiled = Compiled::new(&tree, &mut Ids::default(), 10_000, true);
         assert_eq!(compiled.map(|_| ()), Err(Error::TooManyChildren));
     }
@@ -756,15 +768,14 @@ pub(crate) mod tests {
         assert_eq!(clean("a\tb\nc\u{1b}", 100, true), "a\tb\nc ");
         assert_eq!(clean("ééééé", 9, false), "ééé…");
         let secret = Element {
-            role: Role::Textbox,
             value: Some("hunter2".into()),
             secret: true,
-            ..Element::new("password")
+            ..Element::new(Role::Textbox, "password")
         };
         assert_eq!(cleaned(&secret).value, None);
         let empty = Element {
             value: Some(String::new()),
-            ..Element::new("field")
+            ..Element::new(Role::Textbox, "field")
         };
         assert!(
             serde_json::to_string(&cleaned(&empty))

@@ -105,11 +105,10 @@ mod tests {
             "listbox \"Files\"\n  option \"a\" [click] *\n  option \"b\" selected [click]"
         );
         tree.root = Element {
-            role: Role::Textbox,
             label: Some("Key".into()),
             value: Some("hunter2".into()),
             secret: true,
-            ..Element::default()
+            ..Element::new(Role::Textbox, "")
         };
         assert_eq!(format(&tree), "textbox \"Key\" value=\"\" secret");
     }

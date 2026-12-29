@@ -2,6 +2,7 @@
 //! for a tree.
 
 use crate::{
+    client::ActionKind,
     element::{Bounds, Checked, CustomAction, Element, Live, Role, Selection},
     tree::{Compiled, Ids, Presentation, Region, Tree},
     wire::{Event, Scanner, parse},
@@ -35,19 +36,22 @@ fn follows_the_shared_replies() {
                 Event::Demand(resync) => json!({"kind": "demand", "reason": u8::from(resync)}),
                 Event::Idle => json!({"kind": "idle"}),
                 Event::Action { node, action } => {
-                    let mut found = json!({"kind": "action", "node": node, "action": action.name});
-                    if let Some(id) = action.custom_id {
-                        found["custom_id"] = id.into();
-                    }
-                    if let Some(value) = action.value {
-                        found["value"] = crate::tree::typed(&value, lines).into();
-                    }
-                    if let Some(num) = action.num {
-                        found["num"] = num.into();
-                    }
-                    if let Some(selection) = action.selection {
-                        found["anchor"] = selection.anchor.into();
-                        found["focus"] = selection.focus.into();
+                    let name = match &action.kind {
+                        ActionKind::Custom(_) => json!("custom"),
+                        kind => json!(kind.name()),
+                    };
+                    let mut found = json!({"kind": "action", "node": node, "action": name});
+                    match action.kind {
+                        ActionKind::Custom(id) => found["custom_id"] = id.into(),
+                        ActionKind::SetValue(value) => {
+                            found["value"] = crate::tree::typed(&value, lines).into();
+                        }
+                        ActionKind::SetNumber(num) => found["num"] = num.into(),
+                        ActionKind::SetSelection(selection) => {
+                            found["anchor"] = selection.anchor.into();
+                            found["focus"] = selection.focus.into();
+                        }
+                        _ => {}
                     }
                     found
                 }
@@ -213,7 +217,12 @@ fn element(json: &Value) -> Element {
         description: text("description"),
         placeholder: text("placeholder"),
         lang: text("lang"),
-        actions: serde_json::from_value(list("actions").into()).unwrap(),
+        // An example lists "custom", which isn't sent. The type rules it out here.
+        actions: list("actions")
+            .into_iter()
+            .filter(|action| action != "custom")
+            .map(|action| serde_json::from_value(action).unwrap())
+            .collect(),
         custom_actions: list("custom_actions")
             .iter()
             .map(|action| CustomAction {
