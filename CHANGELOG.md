@@ -25,7 +25,7 @@ It follows [draft 0.3.22 of the spec](https://osc508.github.io/specification/0.3
 - **Breaking:** an element's `bounds` are a `Bounds` with `col`, `row`, `cols` and `rows`, instead of an array. Change `[2, 0, 10, 1]` to `Bounds { col: 2, row: 0, cols: 10, rows: 1 }`.
 - **Breaking:** `Error::DuplicateKey` and `Error::Json` are gone. Nothing returned them.
 
-It follows [draft 0.3.19 of the spec](https://osc508.github.io/spec/).
+It follows [draft 0.3.19 of the spec](https://osc508.github.io/specification/0.3.19/).
 
 ## [0.1.2](https://github.com/osc508/rust/releases/tag/v0.1.2) - 2026-12-23
 
@@ -38,7 +38,7 @@ It follows [draft 0.3.19 of the spec](https://osc508.github.io/spec/).
 - Actions for ids that no element can have are ignored. Some used to reach the wrong element.
 - An action with one parameter that has no value is no longer dropped whole.
 
-It follows [draft 0.3.18 of the spec](https://osc508.github.io/spec/).
+It follows [draft 0.3.18 of the spec](https://osc508.github.io/specification/0.3.18/).
 
 ## [0.1.1](https://github.com/osc508/rust/releases/tag/v0.1.1) - 2026-12-22
 
@@ -46,8 +46,8 @@ It follows [draft 0.3.18 of the spec](https://osc508.github.io/spec/).
 - Numbers that JSON can't have (NaN and infinity) are left out.
 - Text that a screen reader or agent puts in a field no longer has control characters in it. Line breaks and tabs stay if the field is multiline.
 
-It follows [draft 0.3.13 of the spec](https://osc508.github.io/spec/).
+It follows [draft 0.3.13 of the spec](https://osc508.github.io/specification/0.3.13/).
 
 ## [0.1.0](https://github.com/osc508/rust/releases/tag/v0.1.0) - 2026-12-22
 
-The first release. It follows [draft 0.3.12 of the spec](https://osc508.github.io/spec/).
+The first release. It follows [draft 0.3.12 of the spec](https://osc508.github.io/specification/0.3.12/).
