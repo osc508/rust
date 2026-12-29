@@ -27,12 +27,18 @@ fn follows_the_shared_replies() {
             .into_iter()
             .map(|event| match event {
                 Event::Supported(supported) => json!({"supported": supported}),
-                Event::Capabilities(limits) => json!({
-                    "kind": "capabilities",
-                    "chunk": limits.chunk,
-                    "message": limits.message,
-                    "nodes": limits.nodes,
-                }),
+                Event::Capabilities(limits) => {
+                    let mut found = json!({
+                        "kind": "capabilities",
+                        "chunk": limits.chunk,
+                        "message": limits.message,
+                        "nodes": limits.nodes,
+                    });
+                    if let Some(key) = limits.key {
+                        found["key"] = key.to_string().into();
+                    }
+                    found
+                }
                 Event::Demand(resync) => json!({"kind": "demand", "reason": u8::from(resync)}),
                 Event::Idle => json!({"kind": "idle"}),
                 Event::Action { node, action } => {

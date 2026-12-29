@@ -2,6 +2,14 @@
 
 The protocol is a draft, so expect breaking changes in 0.x releases.
 
+## 0.4.0 - not released yet
+
+- **Update this together with your terminal.** The terminal now gives each session a key, and ignores sequences that don't repeat it. The library does that for you, and your code doesn't change. Programs built with earlier versions are read as plain text in terminals that follow this draft, and this version still works in terminals from before it.
+- **Security:** until now, text that a program only printed, such as a file or a log, could give a screen reader a false description of the screen in a terminal without keys. It couldn't run commands.
+- **Breaking:** `Client::probe` reads the terminal's key, so it now starts the session itself. Call it after your program switches to the screen it draws on. `Client::resume` reads the next key, so call it before anything else reads the terminal.
+
+It follows draft 0.3.25 of the spec.
+
 ## [0.3.0](https://github.com/osc508/rust/releases/tag/v0.3.0) - 2026-12-29
 
 - **Breaking:** `protected` on an element is now `secret`, and so is the field that's sent and the word `format` writes. A terminal that only knows `protected` presents the field as an ordinary one, but its value still isn't sent.

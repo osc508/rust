@@ -7,6 +7,7 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use serde::Deserialize;
 use std::{
+    fmt,
     io::{self, Read},
     time::{Duration, Instant},
 };
@@ -18,8 +19,6 @@ pub(crate) const QUERY: &[u8] = b"\x1b[?2508$p";
 pub(crate) const FENCE: &[u8] = b"\x1b[c";
 /// Starts a session.
 pub(crate) const ENABLE: &[u8] = b"\x1b[?2508h";
-/// Says that there's no tree right now (§4).
-pub(crate) const CLEAR: &[u8] = b"\x1b]508;t=clear\x1b\\";
 /// Asks for numeric and text actions, after [`ENABLE`] (§6.2).
 pub(crate) const ACTIONS: &[u8] = b"\x1b[?2509h\x1b[?2510h";
 /// Ends a session.
@@ -37,6 +36,37 @@ pub(crate) struct Capabilities {
     pub(crate) message: usize,
     /// The most nodes in a tree.
     pub(crate) nodes: usize,
+    /// What it wants back in every sequence, to tell the program from text that
+    /// is only printed (§6.2). Terminals from before draft 0.3.25 have none.
+    pub(crate) key: Option<Key>,
+}
+
+/// The session key. Its `Debug` hides it, so that it can't end up in a log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Key([u16; 3]);
+
+impl Key {
+    /// The key at the start of `numbers`, if all of it is there and in range.
+    fn new(numbers: &[u32]) -> Option<Self> {
+        let part = |index: usize| {
+            let number = u16::try_from(*numbers.get(index)?).ok()?;
+            (number != 0).then_some(number)
+        };
+        Some(Self([part(0)?, part(1)?, part(2)?]))
+    }
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [a, b, c] = self.0;
+        write!(f, "{a}.{b}.{c}")
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key(hidden)")
+    }
 }
 
 impl Capabilities {
@@ -45,6 +75,7 @@ impl Capabilities {
         chunk: 4 * 1024,
         message: 256 * 1024,
         nodes: 2000,
+        key: None,
     };
 }
 
@@ -194,6 +225,8 @@ pub(crate) fn read_answers(tty: &mut impl Read, timeout: Duration) -> Answer {
 pub(crate) struct Answer {
     /// Whether the terminal said that it supports the protocol.
     pub(crate) supported: bool,
+    /// What the terminal can take, if it said so.
+    pub(crate) limits: Option<Capabilities>,
     /// Whether the second question has been answered.
     pub(crate) finished: bool,
     /// Everything that isn't from the terminal.
@@ -213,6 +246,10 @@ impl Answer {
                 match last {
                     b'y' if !answer.finished => {
                         answer.supported |= matches!(parameters, b"2508;1$" | b"2508;2$");
+                        let length = b"\x1b[?".len() + parameters.len() + 1;
+                        if let Some(Event::Capabilities(limits)) = parse(&input[..length]) {
+                            answer.limits = Some(limits);
+                        }
                     }
                     b'c' => answer.finished = true,
                     _ => {}
@@ -254,7 +291,7 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
             .collect::<Option<_>>()?;
         return match numbers.as_slice() {
             // Never less than every terminal has to take.
-            [1, _version, chunk, message, nodes, _flags, ..] => {
+            [1, _version, chunk, message, nodes, _flags, rest @ ..] => {
                 Some(Event::Capabilities(Capabilities {
                     chunk: Capabilities::MINIMUM
                         .chunk
@@ -263,6 +300,7 @@ pub(crate) fn parse(sequence: &[u8]) -> Option<Event> {
                         .message
                         .max((*message as usize).saturating_mul(1024)),
                     nodes: Capabilities::MINIMUM.nodes.max(*nodes as usize),
+                    key: Key::new(rest),
                 }))
             }
             [2] => Some(Event::Demand(false)),
@@ -356,10 +394,29 @@ fn numeric_action(code: u32, rest: &[u32]) -> Option<ActionKind> {
     })
 }
 
-/// A message as escape sequences no longer than `chunk` (§3.3).
-pub(crate) fn sequences(parameters: &str, payload: &str, group: u32, chunk: usize) -> String {
+/// The start of a sequence, with the session key if there is one (§6.2).
+fn start(parameters: &str, key: Option<Key>) -> String {
+    match key {
+        Some(key) => format!("\x1b]508;{parameters}:k={key}"),
+        None => format!("\x1b]508;{parameters}"),
+    }
+}
+
+/// Says that there's no tree right now (§4).
+pub(crate) fn clear(key: Option<Key>) -> String {
+    start("t=clear", key) + "\x1b\\"
+}
+
+/// A message as escape sequences no longer than the terminal takes (§3.3).
+pub(crate) fn sequences(
+    parameters: &str,
+    payload: &str,
+    group: u32,
+    limits: &Capabilities,
+) -> String {
     const END: &str = "\x1b\\";
-    let start = format!("\x1b]508;{parameters}");
+    let chunk = limits.chunk;
+    let start = start(parameters, limits.key);
     let payload = STANDARD_NO_PAD.encode(payload);
     if start.len() + 1 + payload.len() + END.len() <= chunk {
         return format!("{start};{payload}{END}");
@@ -424,7 +481,8 @@ mod tests {
                 Event::Capabilities(Capabilities {
                     chunk: 4096,
                     message: 1024 * 1024,
-                    nodes: 10000
+                    nodes: 10000,
+                    key: None
                 })
             ))
         );
@@ -503,7 +561,7 @@ mod tests {
     #[test]
     fn cuts_long_updates_up() {
         let payload = "x".repeat(10_000);
-        let output = sequences("t=update:f=1", &payload, 7, 4096);
+        let output = sequences("t=update:f=1", &payload, 7, &Capabilities::MINIMUM);
         let chunks: Vec<&str> = output.split_inclusive("\x1b\\").collect();
         assert_eq!(chunks.len(), 4);
         let mut joined = String::new();

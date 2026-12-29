@@ -206,6 +206,10 @@ impl Client {
     /// reads the terminal's input. Whatever else was read is returned too. It
     /// was typed before the program started, so it belongs to the program.
     ///
+    /// It also starts the session, to read the key that the terminal wants with
+    /// every message. A session belongs to the screen it starts on (§6.5), so
+    /// switch to the alternate screen first, if the program draws on it.
+    ///
     /// The terminal can still send messages of its own later, so the program's
     /// framework has to ignore escape sequences that it doesn't know. crossterm
     /// 0.29 doesn't: it swallows key presses after one. Programs on it need the
@@ -215,12 +219,13 @@ impl Client {
     pub fn probe(name: &str) -> (Self, Vec<u8>) {
         let mut state = State::new(name, tty::open().ok(), Support::Asked);
         let answer = state.ask(&[wire::QUERY, wire::FENCE].concat(), PROBE_TIMEOUT);
-        let answer = answer.unwrap_or_default();
+        let mut answer = answer.unwrap_or_default();
         state.support = if answer.supported {
             Support::Yes
         } else {
             Support::No
         };
+        answer.rest.extend(state.begin());
         (Self::from(state), answer.rest)
     }
 
@@ -343,11 +348,13 @@ impl Client {
         }
     }
 
-    /// Starts a session again after [`Client::suspend`].
+    /// Starts a session again after [`Client::suspend`]. After [`Client::probe`],
+    /// call it before anything else reads the terminal, because it waits for the
+    /// terminal's answer, for up to a second.
     pub fn resume(&self) {
         let mut state = self.state();
         if mem::take(&mut state.suspended) {
-            state.begin();
+            state.begin(); // drops what was typed meanwhile, as `suspend` does
         }
     }
 }
@@ -442,14 +449,24 @@ impl State {
     }
 
     /// Starts the session, if the terminal supports it. A program that can't
-    /// hear the terminal starts it with its first message instead, because the
-    /// session belongs to the screen it starts on (§6.5), and the program may
-    /// not have switched to that yet.
-    fn begin(&mut self) {
-        if self.hears && self.support == Support::Yes && !self.suspended {
-            self.enabled = true;
-            self.write(&[wire::ENABLE, wire::ACTIONS].concat());
+    /// hear the terminal later has to read the session key right away (§6.3a).
+    /// Whatever else was read is returned.
+    fn begin(&mut self) -> Vec<u8> {
+        if self.support != Support::Yes || self.suspended {
+            return Vec::new();
         }
+        self.enabled = true;
+        if self.hears {
+            self.write(&[wire::ENABLE, wire::ACTIONS].concat());
+            return Vec::new();
+        }
+        let answer = self.ask(&[wire::ENABLE, wire::FENCE].concat(), PROBE_TIMEOUT);
+        if answer.is_none() {
+            self.write(wire::ENABLE); // not a tty, so there's nothing to read
+        }
+        let answer = answer.unwrap_or_default();
+        self.limits = answer.limits.unwrap_or(Capabilities::MINIMUM);
+        answer.rest
     }
 
     fn publish(&mut self, tree: &Tree) -> Result<(), Error> {
@@ -490,7 +507,7 @@ impl State {
         if !self.wanted() || !self.shown {
             return Ok(());
         }
-        if !self.write(wire::CLEAR) {
+        if !self.write(wire::clear(self.limits.key).as_bytes()) {
             return Err(Error::Write);
         }
         self.sent = None;
@@ -502,13 +519,8 @@ impl State {
     /// Sends a message. Returns whether the terminal could be written to.
     fn send(&mut self, parameters: &str, payload: &str) -> bool {
         self.group = (self.group + 1) & 0x7fff_ffff;
-        let mut output = Vec::new();
-        if !mem::replace(&mut self.enabled, true) {
-            output.extend_from_slice(wire::ENABLE);
-        }
-        let message = wire::sequences(parameters, payload, self.group, self.limits.chunk);
-        output.extend_from_slice(message.as_bytes());
-        self.write(&output)
+        let message = wire::sequences(parameters, payload, self.group, &self.limits);
+        self.write(message.as_bytes())
     }
 
     fn write(&mut self, output: &[u8]) -> bool {
@@ -660,8 +672,9 @@ mod tests {
     fn sends_whole_trees_to_a_terminal_it_cant_hear() {
         let (tty, file) = Tty::new("deaf");
         let client = Client::from(State::new("test", Some(tty::fake(file)), Support::Yes));
+        client.state().begin();
         assert!(client.wanted());
-        assert_eq!(tty.read(), "");
+        assert_eq!(tty.read(), "\x1b[?2508h");
         client.publish(&list(&["a", "x"])).unwrap();
         client.publish(&list(&["a", "x"])).unwrap(); // nothing to send
         client.publish(&list(&["b", "x"])).unwrap();
@@ -676,6 +689,44 @@ mod tests {
         client.resume();
         client.publish(&list(&["b", "x"])).unwrap();
         assert_eq!(tty.read().matches("\x1b[?2508h").count(), 2);
+    }
+
+    #[test]
+    fn repeats_the_session_key() {
+        let (tty, client) = Tty::demanding("key");
+        client.feed(b"\x1b[?508;1;1;4;1024;10000;7;12345;54321;33333y");
+        client.publish(&list(&["a", "x"])).unwrap();
+        client.publish(&list(&["b", "x"])).unwrap();
+        client.announce("hi", Priority::Polite).unwrap();
+        client.clear().unwrap();
+        // The terminal starts a session over if the mode is set again.
+        client.feed(b"\x1b[?508;1;1;4;1024;10000;7;1;2;3y");
+        client.feed(DEMAND);
+        client
+            .publish(&list(&["\u{1F600}".repeat(200).as_str(); 20]))
+            .unwrap();
+        let written = tty.read();
+        for start in [
+            "t=update:f=1:k=12345.54321.33333;",
+            "t=update:k=12345.54321.33333;",
+            "t=announce:k=12345.54321.33333;",
+            "t=clear:k=12345.54321.33333\x1b\\",
+            "t=update:f=1:k=1.2.3:i=",
+        ] {
+            assert!(written.contains(start), "{start}");
+        }
+        let sequences: Vec<_> = written.split_inclusive("\x1b\\").collect();
+        assert!(
+            sequences
+                .iter()
+                .all(|s| s.contains(":k=") && s.len() <= 4096 + 32)
+        );
+        // The next session has its own.
+        client.suspend();
+        client.resume();
+        client.feed(DEMAND);
+        client.publish(&list(&["a", "x"])).unwrap();
+        assert!(tty.read().contains("t=update:f=1;"));
     }
 
     #[test]
