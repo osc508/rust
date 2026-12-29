@@ -21,6 +21,8 @@ The protocol is a draft, so expect breaking changes in 0.x releases. It
 works on Linux, macOS and Windows. Elsewhere the crate builds but never finds a
 terminal, so programs carry on without it.
 
+The [API documentation](https://osc508.github.io/libraries/rust/latest/) covers every type.
+
 ```rust,no_run
 use osc508::{ActionName, Client, Element, Role, Tree};
 
