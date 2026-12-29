@@ -2,13 +2,13 @@
 
 The protocol is a draft, so expect breaking changes in 0.x releases.
 
-## 0.4.0 - not released yet
+## [0.4.0](https://github.com/osc508/rust/releases/tag/v0.4.0) - 2026-12-29
 
 - **Update this together with your terminal.** The terminal now gives each session a key, and ignores sequences that don't repeat it. The library does that for you, and your code doesn't change. Programs built with earlier versions are read as plain text in terminals that follow this draft, and this version still works in terminals from before it.
-- **Security:** until now, text that a program only printed, such as a file or a log, could give a screen reader a false description of the screen in a terminal without keys. It couldn't run commands.
+- **Security:** Text printed in the terminal could give a screen reader a false description of the screen. It couldn't run commands. Update Ectoplasm, and update fzf, lazygit and OpenCode at the same time, or they'll be read as plain text.
 - **Breaking:** `Client::probe` reads the terminal's key, so it now starts the session itself. Call it after your program switches to the screen it draws on. `Client::resume` reads the next key, so call it before anything else reads the terminal.
 
-It follows draft 0.3.25 of the spec.
+It follows [draft 0.3.25 of the spec](https://osc508.github.io/specification/0.3.25/).
 
 ## [0.3.0](https://github.com/osc508/rust/releases/tag/v0.3.0) - 2026-12-29
 
