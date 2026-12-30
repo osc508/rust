@@ -4,6 +4,7 @@ The protocol is a draft, so expect breaking changes in 0.x releases.
 
 ## 0.4.1 - not released yet
 
+- `hidden` on an element keeps it, and everything inside it, from screen readers. Leaving the element out does the same and sends less, so use it only where that's hard.
 - `Bounds::clip` cuts bounds to the screen or a pane, and gives `None` if nothing of them is left. `Bounds::union` is the smallest rectangle around two. Programs did this by hand before.
 
 ## [0.4.0](https://github.com/osc508/rust/releases/tag/v0.4.0) - 2026-12-29

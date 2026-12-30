@@ -276,6 +276,10 @@ pub struct Element {
     /// Whether it can't be used now.
     #[serde(skip_serializing_if = "is_false")]
     pub disabled: bool,
+    /// Not exposed to what reads the tree, and neither is anything inside it.
+    /// Leaving the element out does the same, and sends less.
+    #[serde(skip_serializing_if = "is_false")]
+    pub hidden: bool,
     /// Whether it has to be filled in.
     #[serde(skip_serializing_if = "is_false")]
     pub required: bool,
@@ -376,6 +380,7 @@ impl Element {
             expanded: None,
             busy: false,
             disabled: false,
+            hidden: false,
             required: false,
             invalid: false,
             secret: false,

@@ -53,6 +53,7 @@ fn write(original: &Element, focus: &str, depth: usize, lines: &mut Vec<String>)
     for (state, shown) in [
         ("busy", element.busy),
         ("disabled", element.disabled),
+        ("hidden", element.hidden),
         ("required", element.required),
         ("invalid", element.invalid),
         ("secret", element.secret),
