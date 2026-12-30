@@ -147,6 +147,60 @@ pub struct Bounds {
     pub rows: u16,
 }
 
+impl Bounds {
+    /// The part that's inside `to`, such as the screen or the pane that the
+    /// element is in. `None` if no cell of it is.
+    #[must_use]
+    pub fn clip(self, to: Self) -> Option<Self> {
+        let (col, cols) = shared((self.col, self.cols), (to.col, to.cols))?;
+        let (row, rows) = shared((self.row, self.rows), (to.row, to.rows))?;
+        Some(Self {
+            col,
+            row,
+            cols,
+            rows,
+        })
+    }
+
+    /// The smallest rectangle around both, such as for a label and the field
+    /// next to it. One without cells doesn't count.
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        if other.is_empty() {
+            return self;
+        }
+        if self.is_empty() {
+            return other;
+        }
+        let (col, cols) = around((self.col, self.cols), (other.col, other.cols));
+        let (row, rows) = around((self.row, self.rows), (other.row, other.rows));
+        Self {
+            col,
+            row,
+            cols,
+            rows,
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.cols == 0 || self.rows == 0
+    }
+}
+
+/// The cells that two spans share, each given as a start and a length.
+fn shared(a: (u16, u16), b: (u16, u16)) -> Option<(u16, u16)> {
+    let start = a.0.max(b.0);
+    let length = (a.1.saturating_sub(start - a.0)).min(b.1.saturating_sub(start - b.0));
+    (length > 0).then_some((start, length))
+}
+
+/// The span from where the first of two starts to where the last ends.
+fn around(a: (u16, u16), b: (u16, u16)) -> (u16, u16) {
+    let start = a.0.min(b.0);
+    let length = (a.1.saturating_add(a.0 - start)).max(b.1.saturating_add(b.0 - start));
+    (start, length)
+}
+
 impl Serialize for Bounds {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         [self.col, self.row, self.cols, self.rows].serialize(serializer)
@@ -346,6 +400,53 @@ impl Element {
             described_by: Vec::new(),
             controls: Vec::new(),
             active_descendant: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(col: u16, row: u16, cols: u16, rows: u16) -> Bounds {
+        Bounds {
+            col,
+            row,
+            cols,
+            rows,
+        }
+    }
+
+    #[test]
+    fn clips_bounds() {
+        let pane = bounds(10, 5, 20, 10);
+        for (from, expected) in [
+            (bounds(12, 6, 3, 1), Some(bounds(12, 6, 3, 1))),
+            (bounds(0, 0, 80, 24), Some(pane)),
+            (bounds(5, 14, 10, 4), Some(bounds(10, 14, 5, 1))),
+            (bounds(25, 3, 10, 4), Some(bounds(25, 5, 5, 2))),
+            (bounds(30, 5, 5, 1), None),
+            (bounds(10, 0, 5, 5), None),
+            (bounds(12, 6, 0, 1), None),
+            (bounds(9, 6, u16::MAX, 1), Some(bounds(10, 6, 20, 1))),
+        ] {
+            assert_eq!(from.clip(pane), expected, "{from:?}");
+            assert_eq!(pane.clip(from), expected, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn joins_bounds() {
+        let label = bounds(2, 3, 6, 1);
+        for (other, expected) in [
+            (bounds(10, 3, 20, 1), bounds(2, 3, 28, 1)),
+            (bounds(0, 5, 4, 2), bounds(0, 3, 8, 4)),
+            (bounds(3, 3, 1, 1), label),
+            (bounds(50, 50, 0, 1), label),
+            (bounds(1, 3, u16::MAX, 1), bounds(1, 3, u16::MAX, 1)),
+        ] {
+            assert_eq!(label.union(other), expected, "{other:?}");
+            assert_eq!(other.union(label), expected, "{other:?}");
         }
     }
 }
