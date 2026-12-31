@@ -6,6 +6,7 @@ mod element;
 mod format;
 #[cfg(test)]
 mod shared;
+mod text;
 mod tree;
 mod tty;
 mod wire;
@@ -15,4 +16,5 @@ pub use element::{
     ActionName, Bounds, Checked, CustomAction, Element, Live, Popup, Role, Selection,
 };
 pub use format::format;
+pub use text::{one_line, split_text};
 pub use tree::{Error, Presentation, Region, Tree};

@@ -153,6 +153,42 @@ pub struct Selection {
     pub focus: usize,
 }
 
+impl Selection {
+    /// A caret after a number of code points, with nothing selected.
+    #[must_use]
+    pub const fn caret(code_points: usize) -> Self {
+        Self {
+            anchor: code_points,
+            focus: code_points,
+        }
+    }
+
+    /// Converts indexes into `value`, the element's text, as [`str`] counts them.
+    /// They're the same for a caret.
+    #[must_use]
+    pub fn from_bytes(value: &str, anchor: usize, focus: usize) -> Self {
+        let count = |index: usize| {
+            let before = value.char_indices().take_while(|(at, _)| *at < index);
+            before.count()
+        };
+        Self {
+            anchor: count(anchor),
+            focus: count(focus),
+        }
+    }
+
+    /// The anchor and the focus as indexes into `value`, the element's text. They
+    /// can be used to slice it.
+    #[must_use]
+    pub fn to_bytes(self, value: &str) -> (usize, usize) {
+        let index = |code_points: usize| {
+            let found = value.char_indices().nth(code_points);
+            found.map_or(value.len(), |(at, _)| at)
+        };
+        (index(self.anchor), index(self.focus))
+    }
+}
+
 /// A rectangle of cells, relative to the program's region: the whole screen for
 /// a fullscreen program (§7.5). Terminals use it to show what a screen reader is
 /// reading, so give it to the focused element and to those that take actions.
@@ -550,5 +586,20 @@ mod tests {
             assert_eq!(label.union(other), expected, "{other:?}");
             assert_eq!(other.union(label), expected, "{other:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::Selection;
+
+    #[test]
+    fn converts_selections() {
+        let value = "a😀b";
+        let selection = |anchor, focus| Selection { anchor, focus };
+        assert_eq!(Selection::caret(3), selection(3, 3));
+        assert_eq!(Selection::from_bytes(value, 1, 5), selection(1, 2));
+        assert_eq!(Selection::from_bytes(value, 0, 99), selection(0, 3));
+        assert_eq!(selection(2, 9).to_bytes(value), (5, 6));
     }
 }

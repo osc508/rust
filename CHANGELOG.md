@@ -7,6 +7,8 @@ The protocol is a draft, so expect breaking changes in 0.x releases.
 - **Breaking:** `hidden` on an element is gone, and the spec no longer has it. Leave the element out of the tree instead, which does the same and sends less.
 - `Element::connect_list` connects a text field to the list that it filters, and says where the focus belongs: on the field while the user types, and on an item once they've gone to it. Programs did this by hand before, and it's easy to get wrong.
 - `has_popup` on an element says that it opens a menu, listbox, tree, grid or dialog, such as `Some(Popup::Menu)` on a button that opens a menu. Without it, screen readers don't say that there's a menu. `format` writes it as `has_popup=menu`. It needs a terminal that follows the next draft of the spec, and others ignore it.
+- `one_line` makes text one line for a label: it takes out colors and other escape sequences, box drawing, spinners and the spaces that line things up. `split_text` splits text that's too long for one label or announcement, at line ends or spaces, where it would be cut off otherwise. Neither happens by itself, because indentation means something in code.
+- `Selection::caret` describes a caret, without giving its place twice. `Selection::from_bytes` and `Selection::to_bytes` convert between code points, which the protocol counts in, and indexes into a Rust string.
 - The documentation says which roles can be required and disabled, and that "mixed" is only for check boxes and menu items that work like them.
 
 ## [0.4.1](https://github.com/osc508/rust/releases/tag/v0.4.1) - 2026-12-31
