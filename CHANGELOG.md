@@ -2,7 +2,7 @@
 
 The protocol is a draft, so expect breaking changes in 0.x releases.
 
-## 0.5.0 - not released yet
+## [0.5.0](https://github.com/osc508/rust/releases/tag/v0.5.0) - 2026-12-31
 
 - **Breaking:** `hidden` on an element is gone, and the spec no longer has it. Leave the element out of the tree instead, which does the same and sends less.
 - `Element::connect_list` connects a text field to the list that it filters, and says where the focus belongs: on the field while the user types, and on an item once they've gone to it. Programs did this by hand before, and it's easy to get wrong.
