@@ -50,6 +50,8 @@ fn write(original: &Element, focus: &str, depth: usize, lines: &mut Vec<String>)
     parts.extend(element.pressed.map(|pressed| format!("pressed={pressed}")));
     let expanded = element.expanded;
     parts.extend(expanded.map(|open| if open { "expanded" } else { "collapsed" }.into()));
+    let popup = element.has_popup;
+    parts.extend(popup.map(|popup| format!("has_popup={}", name(&popup))));
     for (state, shown) in [
         ("busy", element.busy),
         ("disabled", element.disabled),
@@ -86,7 +88,7 @@ fn write(original: &Element, focus: &str, depth: usize, lines: &mut Vec<String>)
     }
 }
 
-/// A role's or an action's name in the protocol.
+/// A role's, an action's or a popup's name in the protocol.
 fn name(value: &impl Serialize) -> String {
     json(value).trim_matches('"').to_owned()
 }

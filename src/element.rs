@@ -99,7 +99,9 @@ pub enum Checked {
     False,
     /// On.
     True,
-    /// Partly on.
+    /// Partly on. This is only for a `checkbox` or `menuitemcheckbox` that
+    /// stands for several others, when only some of them are checked (§7.3).
+    /// Terminals take it for false on a `radio`, `menuitemradio` or `switch`.
     Mixed,
 }
 
@@ -111,6 +113,22 @@ impl Serialize for Checked {
             Self::Mixed => serializer.serialize_str("mixed"),
         }
     }
+}
+
+/// What an element opens (§7.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Popup {
+    /// A menu.
+    Menu,
+    /// A list to choose from.
+    Listbox,
+    /// A tree.
+    Tree,
+    /// A grid.
+    Grid,
+    /// A dialog.
+    Dialog,
 }
 
 /// How changes to an element are announced (§7.4).
@@ -270,17 +288,32 @@ pub struct Element {
     /// Whether it's open. `None` if it doesn't open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expanded: Option<bool>,
+    /// What it opens, such as a menu for a button that opens one. `None` if it
+    /// doesn't open anything of the kind. `expanded` says whether that's open
+    /// now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_popup: Option<Popup>,
     /// Whether it's loading.
     #[serde(skip_serializing_if = "is_false")]
     pub busy: bool,
-    /// Whether it can't be used now.
+    /// Whether it can't be used now. Only for a `button`, `link`, `checkbox`,
+    /// `switch`, `radio`, `radiogroup`, `textbox`, `searchbox`, `combobox`,
+    /// `listbox`, `option`, `slider`, `spinbutton`, `scrollbar`, `menu`,
+    /// `menubar`, `menuitem`, `menuitemcheckbox`, `menuitemradio`, `tablist`,
+    /// `tab`, `tree`, `treeitem`, `grid`, `row`, `gridcell`, `columnheader`,
+    /// `rowheader`, `group`, `toolbar`, or a `separator` that can have the
+    /// focus (§7.3).
     #[serde(skip_serializing_if = "is_false")]
     pub disabled: bool,
     /// Not exposed to what reads the tree, and neither is anything inside it.
     /// Leaving the element out does the same, and sends less.
     #[serde(skip_serializing_if = "is_false")]
     pub hidden: bool,
-    /// Whether it has to be filled in.
+    /// Whether it has to be filled in. Only for a `checkbox`, `switch`,
+    /// `radiogroup`, `textbox`, `searchbox`, `combobox`, `listbox`, `tree`,
+    /// `spinbutton`, `gridcell`, `columnheader` or `rowheader` (§7.3). A choice
+    /// between radio buttons is required as a whole, so set it on the
+    /// `radiogroup` and not on each `radio`.
     #[serde(skip_serializing_if = "is_false")]
     pub required: bool,
     /// Whether what's in it isn't valid.
@@ -414,6 +447,7 @@ impl Element {
             checked: None,
             pressed: None,
             expanded: None,
+            has_popup: None,
             busy: false,
             disabled: false,
             hidden: false,

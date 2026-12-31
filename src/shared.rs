@@ -3,7 +3,7 @@
 
 use crate::{
     client::ActionKind,
-    element::{Bounds, Checked, CustomAction, Element, Live, Role, Selection},
+    element::{Bounds, Checked, CustomAction, Element, Live, Popup, Role, Selection},
     tree::{Compiled, Ids, Presentation, Region, Tree},
     wire::{Event, Scanner, parse},
 };
@@ -155,6 +155,7 @@ fn element(json: &Value) -> Element {
         "selected",
         "checked",
         "expanded",
+        "has_popup",
         "pressed",
         "busy",
         "disabled",
@@ -250,6 +251,14 @@ fn element(json: &Value) -> Element {
         },
         pressed: state("pressed"),
         expanded: state("expanded"),
+        has_popup: json["has_popup"].as_str().map(|popup| match popup {
+            "menu" => Popup::Menu,
+            "listbox" => Popup::Listbox,
+            "tree" => Popup::Tree,
+            "grid" => Popup::Grid,
+            "dialog" => Popup::Dialog,
+            popup => panic!("add {popup} here"),
+        }),
         busy: flag("busy"),
         disabled: flag("disabled"),
         hidden: flag("hidden"),
