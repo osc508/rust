@@ -2,8 +2,9 @@
 
 The protocol is a draft, so expect breaking changes in 0.x releases.
 
-## 0.4.2 - not released yet
+## 0.5.0 - not released yet
 
+- **Breaking:** `hidden` on an element is gone, and the spec no longer has it. Leave the element out of the tree instead, which does the same and sends less.
 - `Element::connect_list` connects a text field to the list that it filters, and says where the focus belongs: on the field while the user types, and on an item once they've gone to it. Programs did this by hand before, and it's easy to get wrong.
 - `has_popup` on an element says that it opens a menu, listbox, tree, grid or dialog, such as `Some(Popup::Menu)` on a button that opens a menu. Without it, screen readers don't say that there's a menu. `format` writes it as `has_popup=menu`. It needs a terminal that follows the next draft of the spec, and others ignore it.
 - The documentation says which roles can be required and disabled, and that "mixed" is only for check boxes and menu items that work like them.

@@ -305,10 +305,6 @@ pub struct Element {
     /// focus (§7.3).
     #[serde(skip_serializing_if = "is_false")]
     pub disabled: bool,
-    /// Not exposed to what reads the tree, and neither is anything inside it.
-    /// Leaving the element out does the same, and sends less.
-    #[serde(skip_serializing_if = "is_false")]
-    pub hidden: bool,
     /// Whether it has to be filled in. Only for a `checkbox`, `switch`,
     /// `radiogroup`, `textbox`, `searchbox`, `combobox`, `listbox`, `tree`,
     /// `spinbutton`, `gridcell`, `columnheader` or `rowheader` (§7.3). A choice
@@ -424,10 +420,10 @@ impl Element {
         }
     }
 
-    /// Whether something inside has the key, and isn't hidden.
+    /// Whether something inside has the key.
     fn shows(&self, key: &str) -> bool {
-        let mut children = self.children.iter().filter(|child| !child.hidden);
-        !self.hidden && children.any(|child| child.key == key || child.shows(key))
+        let mut children = self.children.iter();
+        children.any(|child| child.key == key || child.shows(key))
     }
 
     /// An element with nothing but a role and a key, to fill in the rest of.
@@ -450,7 +446,6 @@ impl Element {
             has_popup: None,
             busy: false,
             disabled: false,
-            hidden: false,
             required: false,
             invalid: false,
             secret: false,
@@ -519,10 +514,6 @@ mod tests {
                     children: vec![Element::new(Role::Option, "b")],
                     ..Element::new(Role::Group, "more")
                 },
-                Element {
-                    hidden: true,
-                    ..Element::new(Role::Option, "c")
-                },
             ],
             ..Element::new(Role::Listbox, "list")
         };
@@ -530,7 +521,6 @@ mod tests {
             (true, Some("a"), false, "field", Some("a")),
             (true, Some("a"), true, "a", None),
             (true, Some("b"), true, "b", None),
-            (true, Some("c"), true, "field", None),
             (true, Some("gone"), true, "field", None),
             (true, None, true, "field", None),
             (false, Some("a"), true, "field", None),
