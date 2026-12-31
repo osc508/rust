@@ -361,6 +361,42 @@ fn is_false(flag: &bool) -> bool {
 }
 
 impl Element {
+    /// Connects a text field to the list that it filters (§7.10), and gives the
+    /// key to use as [`Tree::focus`](crate::Tree::focus).
+    ///
+    /// `list` is `None` while the list isn't showing. `current` is the key of the
+    /// item that Enter would choose. `at_item` is whether the user went to that
+    /// item, such as with the arrow keys. It has to be false again as soon as a
+    /// key edits the text or moves the caret, because screen readers only echo
+    /// typing while the field has the focus.
+    ///
+    /// This sets the field's `controls` and `active_descendant`, and `expanded`
+    /// if it's a combobox. An item that isn't in the list doesn't count.
+    #[must_use]
+    pub fn connect_list(
+        &mut self,
+        list: Option<&Self>,
+        current: Option<&str>,
+        at_item: bool,
+    ) -> String {
+        if self.role == Role::Combobox {
+            self.expanded = Some(list.is_some());
+        }
+        self.controls = list.iter().map(|list| list.key.clone()).collect();
+        let current = current.filter(|key| list.is_some_and(|list| list.shows(key)));
+        self.active_descendant = current.filter(|_| !at_item).map(Into::into);
+        match current {
+            Some(item) if at_item => item.into(),
+            _ => self.key.clone(),
+        }
+    }
+
+    /// Whether something inside has the key, and isn't hidden.
+    fn shows(&self, key: &str) -> bool {
+        let mut children = self.children.iter().filter(|child| !child.hidden);
+        !self.hidden && children.any(|child| child.key == key || child.shows(key))
+    }
+
     /// An element with nothing but a role and a key, to fill in the rest of.
     pub fn new(role: Role, key: impl Into<String>) -> Self {
         Self {
@@ -438,6 +474,43 @@ mod tests {
             assert_eq!(from.clip(pane), expected, "{from:?}");
             assert_eq!(pane.clip(from), expected, "{from:?}");
         }
+    }
+
+    #[test]
+    fn connects_a_list() {
+        let list = Element {
+            children: vec![
+                Element::new(Role::Option, "a"),
+                Element {
+                    children: vec![Element::new(Role::Option, "b")],
+                    ..Element::new(Role::Group, "more")
+                },
+                Element {
+                    hidden: true,
+                    ..Element::new(Role::Option, "c")
+                },
+            ],
+            ..Element::new(Role::Listbox, "list")
+        };
+        for (shown, current, at_item, focus, active) in [
+            (true, Some("a"), false, "field", Some("a")),
+            (true, Some("a"), true, "a", None),
+            (true, Some("b"), true, "b", None),
+            (true, Some("c"), true, "field", None),
+            (true, Some("gone"), true, "field", None),
+            (true, None, true, "field", None),
+            (false, Some("a"), true, "field", None),
+        ] {
+            let list = shown.then_some(&list);
+            let mut field = Element::new(Role::Combobox, "field");
+            assert_eq!(field.connect_list(list, current, at_item), focus);
+            assert_eq!(field.active_descendant.as_deref(), active);
+            assert_eq!(field.controls, if shown { vec!["list"] } else { vec![] });
+            assert_eq!(field.expanded, Some(shown));
+        }
+        let mut field = Element::new(Role::Textbox, "field");
+        assert_eq!(field.connect_list(Some(&list), Some("a"), false), "field");
+        assert_eq!(field.expanded, None);
     }
 
     #[test]

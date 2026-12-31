@@ -2,6 +2,10 @@
 
 The protocol is a draft, so expect breaking changes in 0.x releases.
 
+## 0.4.2 - not released yet
+
+- `Element::connect_list` connects a text field to the list that it filters, and says where the focus belongs: on the field while the user types, and on an item once they've gone to it. Programs did this by hand before, and it's easy to get wrong.
+
 ## [0.4.1](https://github.com/osc508/rust/releases/tag/v0.4.1) - 2026-12-31
 
 - `hidden` on an element keeps it, and everything inside it, from screen readers. Leaving the element out does the same and sends less, so use it only where that's hard.
