@@ -131,6 +131,16 @@ pub enum Popup {
     Dialog,
 }
 
+/// Which way an element runs (§7.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    /// From side to side.
+    Horizontal,
+    /// Up and down.
+    Vertical,
+}
+
 /// How changes to an element are announced (§7.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -329,6 +339,13 @@ pub struct Element {
     /// now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_popup: Option<Popup>,
+    /// Which way it runs, if that isn't the usual way for its role. It tells
+    /// people which arrow keys to press. A `slider`, `tablist`, `toolbar`,
+    /// `menubar` and `separator` are usually horizontal. A `scrollbar`,
+    /// `listbox`, `menu` and `tree` are usually vertical, and a `radiogroup`
+    /// has no usual way. Other roles can't have it (§7.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Orientation>,
     /// Whether it's loading.
     #[serde(skip_serializing_if = "is_false")]
     pub busy: bool,
@@ -480,6 +497,7 @@ impl Element {
             pressed: None,
             expanded: None,
             has_popup: None,
+            orientation: None,
             busy: false,
             disabled: false,
             required: false,

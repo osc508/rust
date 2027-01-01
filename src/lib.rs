@@ -13,7 +13,7 @@ mod wire;
 
 pub use client::{Action, ActionKind, Client, Priority};
 pub use element::{
-    ActionName, Bounds, Checked, CustomAction, Element, Live, Popup, Role, Selection,
+    ActionName, Bounds, Checked, CustomAction, Element, Live, Orientation, Popup, Role, Selection,
 };
 pub use format::format;
 pub use text::{one_line, split_text};

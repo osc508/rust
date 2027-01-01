@@ -2,6 +2,10 @@
 
 The protocol is a draft, so expect breaking changes in 0.x releases.
 
+## 0.5.1 - not released yet
+
+- `orientation` on an element says that it runs another way than is usual for its role, such as `Some(Orientation::Vertical)` on a slider that goes up and down. It tells people which arrow keys to press. `format` writes it as `orientation=vertical`. It needs a terminal that follows draft 0.3.28, and others ignore it.
+
 ## [0.5.0](https://github.com/osc508/rust/releases/tag/v0.5.0) - 2026-12-31
 
 - **Breaking:** `hidden` on an element is gone, and the spec no longer has it. Leave the element out of the tree instead, which does the same and sends less.
